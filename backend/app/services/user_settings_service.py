@@ -7,6 +7,10 @@ DEFAULT_SETTINGS = {
     "concierge_name": "コンシェルジュ",
     "user_name": "ユーザー",
     "user_honorific": "さん",
+    "first_person": "私",
+    "style_preset": "🤝 フランクな相棒 ➔ 【タメ口で対等におしゃべり】",
+    "response_length": "普通",
+    "emoji_setting": "使用（普通）",
 }
 
 class UserSettingsService:
@@ -34,6 +38,10 @@ class UserSettingsService:
             "AIの名前:": "concierge_name",
             "ユーザー名:": "user_name",
             "ユーザー敬称:": "user_honorific",
+            "AI一人称:": "first_person",
+            "人格:": "style_preset",
+            "会話長さ:": "response_length",
+            "絵文字の量:": "emoji_setting",
         }
 
         for memory in response.data or []:

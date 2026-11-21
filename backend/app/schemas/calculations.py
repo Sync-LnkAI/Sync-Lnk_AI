@@ -173,6 +173,13 @@ class RealEstateSaleResult(BaseModel):
     building_acquisition_cost: int
     accumulated_depreciation: int
     building_tax_basis: int
+    building_tax_basis_source: Literal[
+        "user_provided",
+        "calculated",
+    ]
+    theoretical_building_tax_basis: int | None
+    building_tax_basis_difference: int | None
+    building_tax_basis_warning: bool
     acquisition_related_costs: int
     brokerage_fee: int
     brokerage_fee_method: str
@@ -309,3 +316,20 @@ class UserSettingsResponse(BaseModel):
     concierge_name: str
     user_name: str
     user_honorific: str
+    first_person: str
+    style_preset: str
+    response_length: str
+    emoji_setting: str
+
+class NormalChatRequest(BaseModel):
+    user_input: str
+
+class NormalChatResponse(BaseModel):
+    status: Literal["success"]
+    reply: str
+    message_id: str
+    in_tokens: int
+    out_tokens: int
+    cost: float
+    provider: str
+    model_name: str

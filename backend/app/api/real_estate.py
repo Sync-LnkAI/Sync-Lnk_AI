@@ -1,3 +1,6 @@
+from decimal import Decimal, ROUND_HALF_UP
+import inspect
+
 from fastapi import APIRouter, HTTPException
 
 from backend.app.config import get_background_ai_config
@@ -5,7 +8,7 @@ from backend.app.schemas.calculations import (
     RealEstateExtractRequest,
     RealEstateExtractResponse,
     RealEstateCalculateFromTextRequest,
-    RealEstateCalculateFromTextResponse
+    RealEstateCalculateFromTextResponse,
 )
 from backend.app.schemas.common import ErrorResponse
 from backend.app.services.ai_clients import (
@@ -24,17 +27,11 @@ from backend.app.calculations.general import (
     calculate_real_estate_sale,
 )
 from backend.app.services.real_estate_normalizer import (
-    get_real_estate_sale_missing_fields,
-    normalize_real_estate_sale_arguments,
-)
-import inspect
-from backend.app.services.real_estate_normalizer import (
     extract_explicit_real_estate_amounts,
     extract_simple_real_estate_amount_update,
     get_real_estate_sale_missing_fields,
     normalize_real_estate_sale_arguments,
 )
-
 
 router = APIRouter(prefix="/real-estate", tags=["real-estate"])
 
@@ -52,6 +49,27 @@ MISSING_FIELD_LABELS = {
     "building_useful_life": "申告で使用している建物の耐用年数",
     "building_acquisition_date": "建物取得年月"
 }
+
+BUILDING_TAX_BASIS_WARNING_THRESHOLD = Decimal("1000000")
+
+def to_decimal(value) -> Decimal:
+    if value is None or value == "":
+        return Decimal("0")
+
+    if isinstance(value, Decimal):
+        return value
+
+    return Decimal(str(value))
+
+
+def round_yen(value: Decimal) -> int:
+    return int(
+        value.quantize(
+            Decimal("1"),
+            rounding=ROUND_HALF_UP,
+        )
+    )
+
 def build_follow_up_message(missing_fields: list[str]) -> str | None:
     labels = [
         MISSING_FIELD_LABELS.get(field, field)
@@ -285,35 +303,151 @@ def calculate_real_estate_from_text(
 
         calculation_arguments = normalize_real_estate_sale_arguments(
             arguments,
-            apply_defaults=True
+            apply_defaults=True,
         )
-        building_cost = calculation_arguments.get("building_acquisition_cost", 0)
-        building_tax_basis = calculation_arguments.get("building_tax_basis")
 
-        if building_cost and building_tax_basis is None:
-            depreciation = calculate_building_depreciation(
-                building_original_cost=building_cost,
-                building_structure=calculation_arguments["building_structure"],
-                building_acquisition_date=calculation_arguments[
-                    "building_acquisition_date"
-                ],
-                property_usage=calculation_arguments["property_usage"],
-                building_useful_life=calculation_arguments.get(
-                    "building_useful_life"
-                )
+        input_building_tax_basis = calculation_arguments.get(
+            "building_tax_basis"
+        )
+        building_acquisition_cost = calculation_arguments.get(
+            "building_acquisition_cost"
+        )
+        building_structure = calculation_arguments.get(
+            "building_structure"
+        )
+        building_acquisition_date = calculation_arguments.get(
+            "building_acquisition_date"
+        )
+        property_usage = calculation_arguments.get(
+            "property_usage"
+        )
+        building_acquisition_type = calculation_arguments.get(
+            "building_acquisition_type"
+        )
+        building_useful_life = calculation_arguments.get(
+            "building_useful_life"
+        )
+
+        theoretical_building_tax_basis = None
+        building_tax_basis_difference = None
+        building_tax_basis_warning = False
+        depreciation_result = None
+
+        can_calculate_building_depreciation = (
+            building_acquisition_cost is not None
+            and to_decimal(building_acquisition_cost) > Decimal("0")
+            and bool(building_structure)
+            and bool(building_acquisition_date)
+            and property_usage in {
+                "owner_occupied",
+                "investment",
+            }
+            and building_acquisition_type in {
+                "new",
+                "used",
+            }
+            and (
+                building_acquisition_type == "new"
+                or building_useful_life is not None
             )
-            calculation_arguments["building_tax_basis"] = depreciation[
-                "building_tax_basis"
-            ]
+        )
+
+        if can_calculate_building_depreciation:
+            depreciation_result = calculate_building_depreciation(
+                building_original_cost=building_acquisition_cost,
+                building_structure=building_structure,
+                building_acquisition_date=building_acquisition_date,
+                property_usage=property_usage,
+                building_useful_life=(
+                    building_useful_life
+                    if building_acquisition_type == "used"
+                    else None
+                ),
+            )
+
+            theoretical_building_tax_basis = int(
+                depreciation_result.get(
+                    "building_tax_basis",
+                    0,
+                )
+                or 0
+            )
+
+            if input_building_tax_basis is None:
+                calculation_arguments["building_tax_basis"] = (
+                    theoretical_building_tax_basis
+                )
+                calculation_arguments["accumulated_depreciation"] = (
+                    depreciation_result.get(
+                        "accumulated_depreciation",
+                        0,
+                    )
+                )
+            else:
+                building_tax_basis_difference = abs(
+                    to_decimal(input_building_tax_basis)
+                    - to_decimal(theoretical_building_tax_basis)
+                )
+
+                building_tax_basis_warning = (
+                    building_tax_basis_difference
+                    > BUILDING_TAX_BASIS_WARNING_THRESHOLD
+                )
+
         allowed_parameters = inspect.signature(
             calculate_real_estate_sale
         ).parameters
-        calculation_arguments = {
+
+        calculation_function_arguments = {
             key: value
             for key, value in calculation_arguments.items()
-            if key in allowed_parameters
+            if (
+                key in allowed_parameters
+                and value is not None
+            )
         }
-        result = calculate_real_estate_sale(**calculation_arguments)
+
+        result = calculate_real_estate_sale(
+            **calculation_function_arguments
+        )
+
+        result_condition_fields = {
+            "property_usage",
+            "building_structure",
+            "building_acquisition_type",
+            "building_useful_life",
+            "acquisition_date",
+            "building_acquisition_date",
+            "sale_date",
+            "use_deemed_acquisition_cost",
+            "deemed_acquisition_cost_rate",
+        }
+
+        for field_name in result_condition_fields:
+            field_value = calculation_arguments.get(field_name)
+
+            if field_value is not None:
+                result[field_name] = field_value
+
+        result["building_tax_basis_source"] = (
+            "user_provided"
+            if input_building_tax_basis is not None
+            else "calculated"
+        )
+
+        result["theoretical_building_tax_basis"] = (
+            theoretical_building_tax_basis
+        )
+
+        result["building_tax_basis_difference"] = (
+            round_yen(building_tax_basis_difference)
+            if building_tax_basis_difference is not None
+            else None
+        )
+
+        result["building_tax_basis_warning"] = (
+            building_tax_basis_warning
+        )
 
         return {
             "status": "success",
