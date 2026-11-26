@@ -77,7 +77,7 @@ class CalculationCaseApiService {
 
   Future<Map<String, dynamic>> createCase({
     required String caseType,
-    required String propertyUsage,
+    String? propertyUsage,
     required Map<String, dynamic> caseData,
   }) async {
     final accessToken =

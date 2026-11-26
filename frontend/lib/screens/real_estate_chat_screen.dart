@@ -1,10 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../config/app_config.dart';
+import '../models/real_estate_response.dart';
 import '../services/calculation_case_api_service.dart';
 import '../services/real_estate_api_service.dart';
 import '../services/user_settings_api_service.dart';
 import '../theme/app_color_theme.dart';
+import '../services/normal_chat_api_service.dart';
 
 class RealEstateChatScreen extends StatefulWidget {
   const RealEstateChatScreen({super.key});
@@ -21,6 +23,7 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
   final _api = RealEstateApiService(baseUrl: AppConfig.apiBaseUrl);
   final _caseApi = CalculationCaseApiService(baseUrl: AppConfig.apiBaseUrl);
   final _settingsApi = UserSettingsApiService(baseUrl: AppConfig.apiBaseUrl);
+  final _normalChatApi = NormalChatApiService(baseUrl: AppConfig.apiBaseUrl);
 
   String _themeColor = 'パステル';
   String _conciergeName = 'コンシェルジュ';
@@ -33,11 +36,14 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
   bool _calculationPending = false;
   bool _isLoading = false;
   String? _lastFailedInput;
+  String? _lastSuccessfulResultMessage;
+  String? _lastMissingFieldsMessage;
 
   List<Map<String, dynamic>> _caseCandidates = [];
   String? _pendingCaseInput;
   bool _selectingCase = false;
   String? _activeCaseId;
+  String? _activeCaseName;
   bool _creatingNewCase = false;
 
   @override
@@ -74,10 +80,118 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
     );
   }
 
+  bool _containsRealEstateSaleHint(String text) {
+    const keywords = {
+      '不動産売却',
+      '売却計算',
+      '売却試算',
+      '売却シミュレーション',
+      '売却価格',
+      '売却予定額',
+      '売却額',
+      '譲渡所得',
+      '譲渡税',
+      '手残り',
+    };
+
+    return keywords.any(text.contains);
+  }
+
+  bool _shouldResumeRealEstateCalculation(String text) {
+    final normalized = text.replaceAll(RegExp(r'\s+'), '');
+
+    const phrases = {
+      '売却価格',
+      '売却予定額',
+      '売却額',
+      'ローン残債',
+      '土地取得価額',
+      '土地取得費',
+      '建物取得価額',
+      '建物取得費',
+      '購入時諸費用',
+      '取得関連費用',
+      '仲介手数料',
+      '譲渡費用',
+      '建物未償却残高',
+      '減価償却累計額',
+      '新築',
+      '中古',
+      '耐用年数',
+      '建物構造',
+      '取得日',
+      '取得年月',
+      '売却日',
+      '保有期間',
+      '長期譲渡',
+      '短期譲渡',
+      '利用区分',
+      '所有者区分',
+      '所有区分',
+      '個人所有',
+      '法人所有',
+      '実効税率',
+      '実行税率',
+      '特別控除',
+      '概算取得費',
+      '同じ条件で',
+      '前回と同じ',
+      '先ほどと同じ',
+      'その条件で',
+      'この条件で',
+      '再計算して',
+    };
+
+    return phrases.any(normalized.contains);
+  }
+
   bool _isFinishCommand(String text) {
     final normalized = text.replaceAll(RegExp(r'\s+'), '');
 
-    return normalized == '計算終了' || normalized == '計算を終了' || normalized == '終了';
+    const keywords = [
+      '計算終了',
+      '計算を終了',
+      '計算やめる',
+      '計算はやめる',
+      '計算しなくていい',
+      '別の話',
+      'もう大丈夫',
+      'もういい',
+    ];
+
+    return keywords.any(normalized.contains);
+  }
+
+  String? _extractCaseNameChange(String text) {
+    final normalized = text.trim();
+
+    final pattern = RegExp(
+      r'^(?:案件名|計算案件|計算メモ)(?:を|は)(.+?)(?:に|へ)(?:変更して|変更|して)$',
+    );
+
+    final match = pattern.firstMatch(normalized);
+
+    if (match == null) {
+      return null;
+    }
+
+    final newName = match.group(1)?.trim() ?? '';
+
+    return newName.isEmpty ? null : newName;
+  }
+
+  String? _addCaseInfo(String? message) {
+    if (message == null || message.isEmpty) {
+      return message;
+    }
+
+    final caseName = _activeCaseName?.trim() ?? '';
+
+    if (caseName.isEmpty) {
+      return message;
+    }
+
+    return ['【案件情報】', '案件名：$caseName', '', message].join('\n');
   }
 
   void _clearCaseSelection() {
@@ -92,11 +206,10 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
         _messages.add('$_displayUserName: 計算終了');
       }
 
-      _previousArguments.clear();
       _clearCaseSelection();
-      _activeCaseId = null;
       _creatingNewCase = false;
       _lastFailedInput = null;
+      _lastSuccessfulResultMessage = null;
       _calculationPending = false;
       _messages.add('$_conciergeName: 計算を終了しました。');
     });
@@ -197,10 +310,26 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
       if (selectedNumber == newCaseNumber) {
         _previousArguments.clear();
 
+        final created = await _caseApi.createCase(
+          caseType: 'real_estate_sale',
+          propertyUsage: null,
+          caseData: _previousArguments,
+        );
+
+        final createdCase = Map<String, dynamic>.from(
+          created['case'] as Map? ?? {},
+        );
+
+        final caseId = strValue(created['case_id']);
+        final caseName = strValue(createdCase['case_name'], fallback: 'その他売却');
+
         setState(() {
-          _activeCaseId = null;
-          _creatingNewCase = true;
+          _activeCaseId = caseId;
+          _activeCaseName = caseName;
+          _creatingNewCase = false;
+          _calculationPending = true;
           _clearCaseSelection();
+          _messages.add('$_conciergeName: 新しい計算案件「$caseName」を作成しました。');
         });
 
         await _executeCalculation(originalInput, addUserMessage: false);
@@ -224,10 +353,11 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
         ..clear()
         ..addAll(caseData);
 
-      _activeCaseId = caseId;
-      _creatingNewCase = false;
-
       final caseName = strValue(caseDetail['case_name'], fallback: '名称未設定');
+
+      _activeCaseId = caseId;
+      _activeCaseName = caseName;
+      _creatingNewCase = false;
 
       setState(() {
         _clearCaseSelection();
@@ -246,6 +376,114 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
       setState(() {
         _messages.add(
           '$_conciergeName: 計算案件を読み込めませんでした。'
+          '接続を確認して、もう一度お試しください。',
+        );
+      });
+
+      _scrollToBottom();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  String? _buildCalculationReply(RealEstateResponse response) {
+    final baseMessage = response.resultMessage;
+
+    if (response.status != 'success' || response.result == null) {
+      return baseMessage;
+    }
+
+    final result = response.result!;
+    final buildingTaxBasisWarning =
+        result['building_tax_basis_warning'] == true;
+
+    if (!buildingTaxBasisWarning) {
+      return baseMessage;
+    }
+
+    final theoreticalBuildingTaxBasis =
+        (result['theoretical_building_tax_basis'] as num?)?.toInt();
+
+    final buildingTaxBasisDifference =
+        (result['building_tax_basis_difference'] as num?)?.toInt();
+
+    final warningLines = <String>[
+      '⚠️ 建物未償却残高の確認',
+      '入力された建物未償却残高と、'
+          '建物取得価額・構造・取得年月から算出した簿価に差異があります。',
+    ];
+
+    if (theoreticalBuildingTaxBasis != null) {
+      warningLines.add(
+        '・計算上の建物簿価：'
+        '${_formatYen(theoreticalBuildingTaxBasis)}',
+      );
+    }
+
+    if (buildingTaxBasisDifference != null) {
+      warningLines.add(
+        '・入力値との差額：'
+        '${_formatYen(buildingTaxBasisDifference)}',
+      );
+    }
+
+    warningLines.add('今回は入力された建物未償却残高を採用して計算しています。');
+
+    return [
+      if (baseMessage != null && baseMessage.isNotEmpty) baseMessage,
+      '',
+      ...warningLines,
+    ].join('\n');
+  }
+
+  String _formatYen(int value) {
+    final digits = value.abs().toString();
+    final buffer = StringBuffer();
+
+    for (var index = 0; index < digits.length; index++) {
+      if (index > 0 && (digits.length - index) % 3 == 0) {
+        buffer.write(',');
+      }
+      buffer.write(digits[index]);
+    }
+
+    final sign = value < 0 ? '-' : '';
+    return '$sign${buffer.toString()}円';
+  }
+
+  Future<void> _sendNormalChat(String inputText) async {
+    setState(() {
+      _isLoading = true;
+    });
+
+    _controller.clear();
+    _scrollToBottom();
+
+    try {
+      final response = await _normalChatApi.sendMessage(inputText);
+      final reply = response['reply']?.toString().trim() ?? '';
+
+      if (!mounted) return;
+
+      setState(() {
+        _messages.add(
+          '$_conciergeName: ${reply.isEmpty ? '回答を取得できませんでした。' : reply}',
+        );
+      });
+
+      _scrollToBottom();
+    } catch (error) {
+      debugPrint('通常会話エラー: $error');
+
+      if (!mounted) return;
+
+      setState(() {
+        _messages.add(
+          '$_conciergeName: 回答を取得できませんでした。'
           '接続を確認して、もう一度お試しください。',
         );
       });
@@ -295,20 +533,76 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
         );
 
         _activeCaseId = created['case_id']?.toString();
+        final createdCase = Map<String, dynamic>.from(
+          created['case'] as Map? ?? {},
+        );
+        _activeCaseName = strValue(createdCase['case_name'], fallback: '名称未設定');
         _creatingNewCase = false;
-      } else if (response.status == 'success' && _activeCaseId != null) {
+      } else if (_activeCaseId != null &&
+          (response.status == 'missing_fields' ||
+              response.status == 'success')) {
+        String? updatedCaseName;
+
+        final ownerType = _previousArguments['owner_type']?.toString();
+        final propertyUsage = _previousArguments['property_usage']?.toString();
+
+        final isDefaultCaseName =
+            _activeCaseName == 'その他売却' ||
+            _activeCaseName == '自宅売却' ||
+            _activeCaseName == '投資用売却' ||
+            _activeCaseName == '個人所有不動産売却' ||
+            _activeCaseName == '法人所有不動産売却';
+
+        if (isDefaultCaseName) {
+          if (ownerType == 'corporate') {
+            updatedCaseName = '法人所有不動産売却';
+          } else if (ownerType == 'individual') {
+            if (propertyUsage == 'owner_occupied') {
+              updatedCaseName = '自宅売却';
+            } else if (propertyUsage == 'investment') {
+              updatedCaseName = '投資用売却';
+            } else {
+              updatedCaseName = '個人所有不動産売却';
+            }
+          } else if (propertyUsage == 'owner_occupied') {
+            updatedCaseName = '自宅売却';
+          } else if (propertyUsage == 'investment') {
+            updatedCaseName = '投資用売却';
+          }
+        }
+
+        if (updatedCaseName != null) {
+          _activeCaseName = updatedCaseName;
+        }
+
         await _caseApi.updateCase(
           caseId: _activeCaseId!,
           caseData: _previousArguments,
+          caseName: updatedCaseName,
           propertyUsage: _previousArguments['property_usage']?.toString(),
         );
       }
 
-      final reply = response.status == 'missing_fields'
+      if (response.status == 'missing_fields') {
+        _lastMissingFieldsMessage = response.followUpMessage;
+      } else if (response.status == 'success') {
+        _lastMissingFieldsMessage = null;
+      }
+
+      final responseMessage = response.status == 'missing_fields'
           ? response.followUpMessage
           : response.status == 'success'
-          ? response.resultMessage
+          ? _buildCalculationReply(response)
           : '不動産売却計算の対象ではありません。';
+
+      if (response.status == 'success') {
+        _lastSuccessfulResultMessage = responseMessage;
+      }
+
+      final reply =
+          response.status == 'missing_fields' || response.status == 'success'
+          ? _addCaseInfo(responseMessage)
+          : responseMessage;
 
       if (!mounted) return;
 
@@ -316,7 +610,9 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
         _messages.add('$_conciergeName: ${reply ?? '回答を取得できませんでした。'}');
 
         if (response.status == 'missing_fields' ||
-            response.status == 'success') {
+            response.status == 'success' ||
+            response.status == 'calculation_error' ||
+            response.status == 'extraction_error') {
           _calculationPending = true;
         } else {
           _calculationPending = false;
@@ -349,13 +645,78 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
 
     if (inputText.isEmpty || _isLoading) return;
 
+    if ((_selectingCase || _calculationPending) &&
+        _isFinishCommand(inputText)) {
+      _finishCalculation(addUserMessage: true);
+      return;
+    }
+
     if (_selectingCase) {
       await _handleCaseSelection(inputText);
       return;
     }
 
-    if (_calculationPending && _isFinishCommand(inputText)) {
-      _finishCalculation(addUserMessage: true);
+    final newCaseName = _extractCaseNameChange(inputText);
+    if (_calculationPending && newCaseName != null && _activeCaseId != null) {
+      setState(() {
+        _isLoading = true;
+        _messages.add('$_displayUserName: $inputText');
+      });
+
+      _controller.clear();
+      _scrollToBottom();
+
+      try {
+        await _caseApi.updateCase(
+          caseId: _activeCaseId!,
+          caseData: _previousArguments,
+          caseName: newCaseName,
+        );
+
+        if (!mounted) return;
+
+        setState(() {
+          _activeCaseName = newCaseName;
+
+          _messages.add('$_conciergeName: 案件名を「$newCaseName」に変更しました。');
+
+          if (_lastSuccessfulResultMessage != null) {
+            final resultMessage = _addCaseInfo(_lastSuccessfulResultMessage);
+
+            if (resultMessage != null) {
+              _messages.add('$_conciergeName: $resultMessage');
+            }
+          } else if (_lastMissingFieldsMessage != null) {
+            final missingMessage = _addCaseInfo(_lastMissingFieldsMessage);
+
+            if (missingMessage != null) {
+              _messages.add('$_conciergeName: $missingMessage');
+            }
+          }
+        });
+
+        _scrollToBottom();
+      } catch (error) {
+        debugPrint('案件名変更エラー: $error');
+
+        if (!mounted) return;
+
+        setState(() {
+          _messages.add(
+            '$_conciergeName: 案件名を変更できませんでした。'
+            '接続を確認して、もう一度お試しください。',
+          );
+        });
+
+        _scrollToBottom();
+      } finally {
+        if (mounted) {
+          setState(() {
+            _isLoading = false;
+          });
+        }
+      }
+
       return;
     }
 
@@ -372,8 +733,20 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
 
     try {
       if (!_calculationPending &&
+          _activeCaseId != null &&
+          _previousArguments.isNotEmpty &&
+          _shouldResumeRealEstateCalculation(inputText)) {
+        _calculationPending = true;
+
+        await _executeCalculation(inputText, addUserMessage: false);
+
+        return;
+      }
+      if (!_calculationPending &&
           _previousArguments.isEmpty &&
-          retryText == null) {
+          retryText == null &&
+          (_containsRealEstateSaleHint(inputText) ||
+              _shouldResumeRealEstateCalculation(inputText))) {
         final selectionRequired = await _loadCaseCandidates(inputText);
 
         if (selectionRequired) {
@@ -381,7 +754,16 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
         }
       }
 
-      await _executeCalculation(inputText, addUserMessage: false);
+      if (_calculationPending &&
+          _shouldResumeRealEstateCalculation(inputText)) {
+        await _executeCalculation(inputText, addUserMessage: false);
+      } else {
+        if (_calculationPending) {
+          _calculationPending = false;
+        }
+
+        await _sendNormalChat(inputText);
+      }
     } catch (error) {
       debugPrint('不動産計算開始エラー: $error');
 
@@ -431,7 +813,7 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
         ),
         child: Column(
           children: [
-            if (_calculationPending)
+            if (_selectingCase || _calculationPending)
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(
@@ -441,7 +823,13 @@ class _RealEstateChatScreenState extends State<RealEstateChatScreen> {
                 color: Theme.of(context).colorScheme.primaryContainer,
                 child: Row(
                   children: [
-                    const Expanded(child: Text('計算を継続中です。条件の追加・変更ができます。')),
+                    Expanded(
+                      child: Text(
+                        _selectingCase
+                            ? '不動産売却計算モードです。利用する案件を選択してください。'
+                            : '不動産売却計算を継続中です。条件の追加・変更ができます。',
+                      ),
+                    ),
                     const SizedBox(width: 8),
                     TextButton(
                       onPressed: _isLoading ? null : () => _finishCalculation(),

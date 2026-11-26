@@ -5,7 +5,7 @@ from backend.app.api.health import router as health_router
 from backend.app.api.real_estate import router as real_estate_router
 from backend.app.api.calculation_cases import router as calculation_cases_router
 from backend.app.api.user_settings import router as user_settings_router
-
+from backend.app.api.normal_chat import router as normal_chat_router
 
 app = FastAPI(title="Sync-Lnk API", version="0.1.0")
 
@@ -22,3 +22,4 @@ app.include_router(calculations_router)
 app.include_router(real_estate_router, prefix="/api/v1")
 app.include_router(calculation_cases_router, prefix="/api/v1")
 app.include_router(user_settings_router, prefix="/api/v1")
+app.include_router(normal_chat_router, prefix="/api/v1")

@@ -163,3 +163,44 @@ def generate_ai_response(
 
     raise ValueError(f"未対応のAIプロバイダーです: {provider}")
 #==============================================
+
+# ベクトル生成関数
+def generate_gemini_embedding(
+    *,
+    client: Any,
+    text: str,
+    task_type: str = "RETRIEVAL_DOCUMENT",
+) -> list[float] | None:
+    cleaned_text = str(text or "").strip()
+
+    if not cleaned_text:
+        return None
+
+    if client is None:
+        raise RuntimeError("Geminiクライアントが初期化されていません")
+
+    try:
+        response = client.models.embed_content(
+            model="gemini-embedding-001",
+            contents=cleaned_text,
+            config={
+                "task_type": str(task_type or "RETRIEVAL_DOCUMENT").upper(),
+            },
+        )
+
+        embeddings = getattr(response, "embeddings", None)
+
+        if not embeddings:
+            return None
+
+        values = getattr(embeddings[0], "values", None)
+
+        if not values:
+            return None
+
+        return [float(value) for value in values]
+
+    except Exception:
+        return None
+#==============================================
+

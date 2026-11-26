@@ -292,7 +292,7 @@ class CalculationCaseDetailResponse(BaseModel):
 
 class CalculationCaseCreateRequest(BaseModel):
     case_type: str
-    property_usage: str
+    property_usage: str | None = None
     case_data: dict
 
 class CalculationCaseCreateResponse(BaseModel):
@@ -333,3 +333,6 @@ class NormalChatResponse(BaseModel):
     cost: float
     provider: str
     model_name: str
+    response_mode: str
+    processing_type: str
+    need_search: bool

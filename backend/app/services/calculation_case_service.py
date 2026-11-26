@@ -240,7 +240,7 @@ class CalculationCaseService:
     def create_case(
         self,
         case_type: str,
-        property_usage: str,
+        property_usage: str | None,
         case_data: dict[str, Any],
         plan_code: str,
     ) -> dict[str, Any]:
