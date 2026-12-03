@@ -27,10 +27,15 @@ from backend.app.services.ai_service import (
     generate_gemini_embedding,
 )
 from backend.app.services.normal_chat_prompts import (
+    DETAILED_ANALYSIS_PROMPT,
+    DETAILED_SEARCH_ANALYSIS_DIRECT_PROMPT,
+    DETAILED_SEARCH_DIRECT_PROMPT,
     EMOJI_SETTING_PROMPTS,
     LIGHTWEIGHT_OUTPUT_FORMAT_PROMPT,
     LIGHTWEIGHT_STYLE_PRESETS,
     MODE_PROMPTS,
+    PYTHON_DETAILED_RESULT_PROMPT,
+    REAL_ESTATE_DETAILED_RESULT_PROMPT,
     RESPONSE_LENGTH_PROMPTS,
     SIMPLE_ANALYSIS_PROMPT,
     SIMPLE_SEARCH_ANALYSIS_DIRECT_PROMPT,
@@ -38,6 +43,8 @@ from backend.app.services.normal_chat_prompts import (
     STYLE_PRESETS,
 )
 from backend.app.services.user_settings_service import UserSettingsService
+from backend.app.services.point_service import PointService
+
 
 tokenizer = Tokenizer()
 JST = ZoneInfo("Asia/Tokyo")
@@ -72,6 +79,196 @@ RESPONSE_MODES = {
     "factual",
     "default",
 }
+
+# 詳細検索で参照する現在の日本日時を生成する
+def get_current_datetime_prompt() -> str:
+    current_datetime = datetime.now(JST)
+
+    return (
+        "【現在の日本日時】\n"
+        f"{current_datetime.strftime('%Y年%m月%d日 %H:%M:%S')}\n"
+        "・「現在」「今日」「最新」「今後」などは、"
+        "この日時を基準に判断してください。\n"
+        "・現在適用中の情報と、将来開始予定の情報を明確に区別してください。\n"
+        "・将来の変更予定を現在の条件として扱わないでください。\n"
+        "・日付によって内容が変わる場合は、基準日と適用開始日を明記してください。"
+    )
+#================================================
+
+# 検索なし詳細Analysis用の指示生成関数
+def build_detailed_analysis_instruction(
+    style_preset: str,
+    original_user_message: str,
+    simple_answer: str,
+    calc_prompt: str = "",
+    general_calculation_context: str = "",
+    calculation_type: str = "",
+) -> str:
+
+    style_prompt = LIGHTWEIGHT_STYLE_PRESETS.get(
+        style_preset,
+        LIGHTWEIGHT_STYLE_PRESETS[
+            "🧠 設定なし ➔ 【特定のキャラクターを設定しない（標準）】"
+        ]
+    )
+    normalized_type = str(calculation_type or "").strip().lower()
+
+    if normalized_type == "real_estate_sale":
+        selected_detail_prompt = (REAL_ESTATE_DETAILED_RESULT_PROMPT)
+        verification_prompt = """
+        【確定結果の検証ルール】
+        ・簡易回答を独立して再計算しないでください。
+        ・Python確定結果を唯一の数値根拠としてください。
+        ・簡易回答とPython確定結果に差がある場合は、Python確定結果を使用してください。
+        ・数値、項目名、計算区分を独自に補正しないでください。
+        """.strip()
+
+    elif general_calculation_context:
+        selected_detail_prompt = PYTHON_DETAILED_RESULT_PROMPT
+        verification_prompt = """
+        【確定結果の検証ルール】
+        ・簡易回答を独立して再計算しないでください。
+        ・Python確定結果を唯一の数値根拠としてください。
+        ・簡易回答とPython確定結果に差がある場合は、Python確定結果を使用してください。
+        """.strip()
+
+    else:
+        selected_detail_prompt = DETAILED_ANALYSIS_PROMPT
+        verification_prompt = """
+        【簡易回答の検証ルール】
+        ・簡易回答は参考情報として扱い、正しい前提で引き継がないでください。
+        ・元の質問を基準に、簡易回答の不足、矛盾、見落としを独立して再検討してください。
+        ・訂正が必要な場合は、訂正箇所と正しい内容を明確にしてください。
+        ・訂正が不要な場合は、無理に「訂正なし」などの項目を作らないでください。
+        ・詳細版で追加された判断材料を中心に回答してください。
+        """.strip()
+
+    return f"""
+        {selected_detail_prompt}
+        {calc_prompt}
+        {general_calculation_context}
+
+        【今回の話し方】
+        {style_prompt}
+        ・現在の人格は口調や語尾へ自然に反映してください。
+        ・人格を示すためだけの挨拶、決まり文句、不自然な言い回しを追加しないでください。
+        ・人格表現より、内容の正確さと分かりやすさを優先してください。
+
+        {verification_prompt}
+
+        【元のユーザー質問】
+        {original_user_message}
+
+        【直前の簡易回答】
+        {simple_answer}
+
+        {LIGHTWEIGHT_OUTPUT_FORMAT_PROMPT}
+        """.strip()
+#================================================
+
+# 詳細検索用プロンプト生成関数
+def build_detailed_search_instruction(
+    style_preset: str,
+    original_user_message: str,
+    simple_answer: str,
+    calc_prompt: str = "",
+    general_calculation_context: str = "",
+) -> str:
+    current_datetime_prompt = get_current_datetime_prompt()
+
+    style_prompt = LIGHTWEIGHT_STYLE_PRESETS.get(
+        style_preset,
+        LIGHTWEIGHT_STYLE_PRESETS[
+            "🧠 設定なし ➔ 【特定のキャラクターを設定しない（標準）】"
+        ]
+    )
+
+    return f"""
+    {DETAILED_SEARCH_DIRECT_PROMPT}
+    {calc_prompt}
+    {general_calculation_context}
+    {current_datetime_prompt}
+
+    【今回の話し方】
+    {style_prompt}
+    ・現在の人格は口調や語尾へ自然に反映してください。人格を示すためだけの挨拶、決まり文句、不自然な言い回しを追加しないでください。
+    ・人格表現より、調査内容の正確さと分かりやすさを優先してください。
+
+    【簡易回答の再調査ルール】
+    ・簡易回答は参考情報として扱い、正しい前提で引き継がないでください。
+    ・元の質問を基準に、最新の公式情報や一次情報をあらためて検索してください。
+    ・簡易回答の内容に誤り、古い情報、条件不足があれば、正しい内容を明確に示してください。
+    ・訂正が不要な場合は、無理に「訂正なし」などの項目を作らないでください。
+    ・簡易回答で省略された条件、例外、対象期間、注意点を重点的に確認してください。
+    ・簡易回答と同じ内容を必要以上に繰り返さず、詳細検索で追加確認できた情報を中心に回答してください。
+
+    【元のユーザー質問】
+    {original_user_message}
+
+    【直前の簡易回答】
+    {simple_answer}
+
+    {LIGHTWEIGHT_OUTPUT_FORMAT_PROMPT}
+    """.strip()
+#================================================
+
+# 検索付き詳細Analysis用プロンプト生成関数
+def build_detailed_search_analysis_instruction(
+    style_preset: str,
+    original_user_message: str,
+    simple_answer: str,
+    calc_prompt: str = "",
+    general_calculation_context: str = "",
+) -> str:
+    current_datetime_prompt = get_current_datetime_prompt()
+
+    style_prompt = LIGHTWEIGHT_STYLE_PRESETS.get(
+        style_preset,
+        LIGHTWEIGHT_STYLE_PRESETS[
+            "🧠 設定なし ➔ 【特定のキャラクターを設定しない（標準）】"
+        ]
+    )
+
+    return f"""
+    {DETAILED_SEARCH_ANALYSIS_DIRECT_PROMPT}
+    {calc_prompt}
+    {general_calculation_context}
+    {current_datetime_prompt}
+
+    【今回の話し方】
+    {style_prompt}
+    ・現在の人格は口調や語尾へ自然に反映してください。人格を示すためだけの挨拶、決まり文句、不自然な言い回しを追加しないでください。
+    ・人格表現より、調査と分析の正確さ、分かりやすさを優先してください。
+
+    【簡易回答の再調査・再分析ルール】
+    ・簡易回答は参考情報として扱い、正しい前提で引き継がないでください。
+    ・元の質問を基準に、最新の公式情報や一次情報をあらためて検索してください。
+    ・簡易回答に誤り、古い情報、条件不足、分析上の見落としがあれば、正しい内容を明確に示してください。
+    ・訂正が不要な場合は、無理に「訂正なし」などの項目を作らないでください。
+    ・簡易回答で省略された条件、例外、対象期間、注意点を重点的に確認してください。
+    ・検索で確認できた事実と、分析上の見立てを区別してください。
+    ・簡易回答と同じ内容を必要以上に繰り返さず、詳細版で追加確認・追加分析できた内容を中心に回答してください。
+
+    【分析軸の選択】
+    ・質問の目的に応じて、必要な分析軸だけを選んでください。
+    ・比較の場合：判断基準、メリット、デメリット、リスク、向いているケース、推奨案
+    ・原因分析の場合：主な原因、背景、影響、優先度、改善策
+    ・企画評価の場合：目的、期待効果、実現性、課題、必要条件、次の行動
+    ・業務改善の場合：現在の問題、ボトルネック、改善案、優先順位、実行手順
+    ・意思決定の場合：選択肢、判断基準、トレードオフ、条件別の結論、推奨案
+    ・複数の分析タイプに該当する場合は、質問への回答に重要な項目だけを組み合わせてください。
+    ・質問に不要な分析軸を機械的に追加しないでください。
+
+    【元のユーザー質問】
+    {original_user_message}
+
+    【直前の簡易回答】
+    {simple_answer}
+
+    {LIGHTWEIGHT_OUTPUT_FORMAT_PROMPT}
+    """.strip()
+#================================================
+
 
 class NormalChatService:
     def __init__(self, supabase: Client, user_id: str) -> None:
@@ -110,6 +307,279 @@ class NormalChatService:
             "text": str(response.text or ""),
             "in_tokens": search_in_tokens,
             "out_tokens": search_out_tokens,
+        }
+    #=====================================
+
+    # Google検索を使用して詳細検索の回答を生成する
+    def generate_detailed_search_response(
+        self,
+        *,
+        style_preset: str,
+        original_user_message: str,
+        simple_answer: str,
+        calc_prompt: str = "",
+        general_calculation_context: str = "",
+    ) -> dict[str, Any]:
+        detailed_search_prompt = build_detailed_search_instruction(
+            style_preset=style_preset,
+            original_user_message=original_user_message,
+            simple_answer=simple_answer,
+            calc_prompt=calc_prompt,
+            general_calculation_context=general_calculation_context,
+        )
+
+        search_start_time = time.time()
+
+        try:
+            search_result = self.google_search(
+                detailed_search_prompt,
+                model_name=GROUNDED_RESPONSE_MODEL_NAME,
+            )
+        except Exception as error:
+            return {
+                "success": False,
+                "answer": "",
+                "in_tokens": 0,
+                "out_tokens": 0,
+                "api_cost": 0.0,
+                "processing_time": time.time() - search_start_time,
+                "provider": "gemini",
+                "model_name": GROUNDED_RESPONSE_MODEL_NAME,
+                "error_message": (
+                    "詳細検索を実行できませんでした。"
+                    f"{type(error).__name__}: {error}"
+                ),
+            }
+
+        search_elapsed = time.time() - search_start_time
+        detail_answer = str(search_result.get("text", "") or "").strip()
+
+        if not detail_answer:
+            return {
+                "success": False,
+                "answer": "",
+                "in_tokens": 0,
+                "out_tokens": 0,
+                "api_cost": 0.0,
+                "processing_time": search_elapsed,
+                "provider": "gemini",
+                "model_name": GROUNDED_RESPONSE_MODEL_NAME,
+                "error_message": "詳細検索の回答が空でした。",
+            }
+
+        detail_in_tokens = int(search_result.get("in_tokens", 0) or 0)
+        detail_out_tokens = int(search_result.get("out_tokens", 0) or 0)
+        detail_api_cost = calculate_ai_cost(
+            provider="gemini",
+            in_tokens=detail_in_tokens,
+            out_tokens=detail_out_tokens,
+            is_chat=True,
+        )
+
+        return {
+            "success": True,
+            "answer": detail_answer,
+            "in_tokens": detail_in_tokens,
+            "out_tokens": detail_out_tokens,
+            "api_cost": detail_api_cost,
+            "processing_time": search_elapsed,
+            "provider": "gemini",
+            "model_name": GROUNDED_RESPONSE_MODEL_NAME,
+            "error_message": "",
+        }
+    #=====================================
+
+    # 検索を使用せず詳細Analysisの回答を生成する
+    def generate_detailed_analysis_response(
+        self,
+        *,
+        style_preset: str,
+        original_user_message: str,
+        simple_answer: str,
+        calc_prompt: str = "",
+        general_calculation_context: str = "",
+        calculation_type: str = "",
+    ) -> dict[str, Any]:
+        detailed_instruction = build_detailed_analysis_instruction(
+            style_preset=style_preset,
+            original_user_message=original_user_message,
+            simple_answer=simple_answer,
+            calc_prompt=calc_prompt,
+            general_calculation_context=general_calculation_context,
+            calculation_type=calculation_type,
+        )
+
+        if calculation_type == "real_estate_sale":
+            detail_user_prompt = (
+                "Pythonで確定済みの不動産売却計算結果を変更せず、"
+                "指定された必須説明項目をすべて含めて、"
+                "利用者向けの詳しい回答を作成してください。"
+            )
+        elif general_calculation_context:
+            detail_user_prompt = (
+                "Pythonで確定済みの計算結果を変更せず、"
+                "条件、計算方法、結果の意味を詳しく説明して"
+                "ください。"
+            )
+        else:
+            detail_user_prompt = (
+                "元の質問について、簡易回答を独立して再検討し、"
+                "質問の目的に合う分析軸を選んで詳しく分析して"
+                "ください。"
+                "結論の根拠、重要な判断材料、リスクや注意点を"
+                "明確にしてください。"
+            )
+
+        provider, model_name = get_chat_ai_config()
+        detail_start_time = time.time()
+
+        try:
+            detail_result = generate_ai_response(
+                provider=provider,
+                system_instruction=detailed_instruction,
+                user_prompt=detail_user_prompt,
+                model_name=model_name,
+                openai_client=(
+                    get_openai_client()
+                    if provider == "gpt"
+                    else None
+                ),
+                gemini_client=(
+                    get_gemini_client()
+                    if provider == "gemini"
+                    else None
+                ),
+            )
+        except Exception as error:
+            return {
+                "success": False,
+                "answer": "",
+                "in_tokens": 0,
+                "out_tokens": 0,
+                "api_cost": 0.0,
+                "processing_time": time.time() - detail_start_time,
+                "provider": provider,
+                "model_name": model_name,
+                "error_message": (
+                    "詳細Analysisを実行できませんでした。"
+                    f"{type(error).__name__}: {error}"
+                ),
+            }
+
+        detail_elapsed = time.time() - detail_start_time
+        detail_answer = str(detail_result.get("text", "") or "").strip()
+
+        if not detail_answer:
+            return {
+                "success": False,
+                "answer": "",
+                "in_tokens": 0,
+                "out_tokens": 0,
+                "api_cost": 0.0,
+                "processing_time": detail_elapsed,
+                "provider": provider,
+                "model_name": model_name,
+                "error_message": "詳細Analysisの回答が空でした。",
+            }
+
+        detail_in_tokens = int(detail_result.get("in_tokens", 0) or 0)
+        detail_out_tokens = int(detail_result.get("out_tokens", 0) or 0)
+        detail_api_cost = calculate_ai_cost(
+            provider=provider,
+            in_tokens=detail_in_tokens,
+            out_tokens=detail_out_tokens,
+            is_chat=True,
+        )
+
+        return {
+            "success": True,
+            "answer": detail_answer,
+            "in_tokens": detail_in_tokens,
+            "out_tokens": detail_out_tokens,
+            "api_cost": detail_api_cost,
+            "processing_time": detail_elapsed,
+            "provider": provider,
+            "model_name": model_name,
+            "error_message": "",
+        }
+    #=====================================
+
+    # Google検索を使用して検索付き詳細Analysisの回答を生成する
+    def generate_detailed_search_analysis_response(
+        self,
+        *,
+        style_preset: str,
+        original_user_message: str,
+        simple_answer: str,
+        calc_prompt: str = "",
+        general_calculation_context: str = "",
+    ) -> dict[str, Any]:
+        detailed_prompt = build_detailed_search_analysis_instruction(
+            style_preset=style_preset,
+            original_user_message=original_user_message,
+            simple_answer=simple_answer,
+            calc_prompt=calc_prompt,
+            general_calculation_context=general_calculation_context,
+        )
+
+        search_start_time = time.time()
+
+        try:
+            search_result = self.google_search(
+                detailed_prompt,
+                model_name=GROUNDED_RESPONSE_MODEL_NAME,
+            )
+        except Exception as error:
+            return {
+                "success": False,
+                "answer": "",
+                "in_tokens": 0,
+                "out_tokens": 0,
+                "api_cost": 0.0,
+                "processing_time": time.time() - search_start_time,
+                "provider": "gemini",
+                "model_name": GROUNDED_RESPONSE_MODEL_NAME,
+                "error_message": (
+                    "検索付き詳細Analysisを実行できませんでした。"
+                    f"{type(error).__name__}: {error}"
+                ),
+            }
+
+        search_elapsed = time.time() - search_start_time
+        detail_answer = str(search_result.get("text", "") or "").strip()
+
+        if not detail_answer:
+            return {
+                "success": False,
+                "answer": "",
+                "in_tokens": 0,
+                "out_tokens": 0,
+                "api_cost": 0.0,
+                "processing_time": search_elapsed,
+                "provider": "gemini",
+                "model_name": GROUNDED_RESPONSE_MODEL_NAME,
+                "error_message": "検索付き詳細Analysisの回答が空でした。",
+            }
+
+        detail_in_tokens = int(search_result.get("in_tokens", 0) or 0)
+        detail_out_tokens = int(search_result.get("out_tokens", 0) or 0)
+        detail_api_cost = calculate_ai_cost(
+            provider="gemini",
+            in_tokens=detail_in_tokens,
+            out_tokens=detail_out_tokens,
+            is_chat=True,
+        )
+
+        return {
+            "success": True,
+            "answer": detail_answer,
+            "in_tokens": detail_in_tokens,
+            "out_tokens": detail_out_tokens,
+            "api_cost": detail_api_cost,
+            "processing_time": search_elapsed,
+            "provider": "gemini",
+            "model_name": GROUNDED_RESPONSE_MODEL_NAME,
+            "error_message": "",
         }
     #=====================================
 
@@ -357,6 +827,365 @@ class NormalChatService:
         ).isoformat()
     #=====================================
 
+    # 通常会話ルームの直近メッセージを古い順で取得する
+    def get_messages(
+        self,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 100))
+
+        response = (
+            self.supabase
+            .table("messages")
+            .select(
+                "id,"
+                "role,"
+                "content,"
+                "message_id,"
+                "response_mode,"
+                "processing_type,"
+                "requires_estimation,"
+                "general_calculation_result,"
+                "parent_message_id,"
+                "chat_room,"
+                "plan_project_id,"
+                "created_at"
+            )
+            .eq("user_id", self.user_id)
+            .eq("chat_room", "talk")
+            .order("created_at", desc=True)
+            .limit(safe_limit)
+            .execute()
+        )
+
+        messages = response.data or []
+        messages.reverse()
+        return messages
+    #=====================================
+
+    # 元の会話ターンからユーザー質問と簡易回答を取得する
+    def get_original_message_pair(
+        self,
+        original_message_id: str,
+    ) -> dict[str, str] | None:
+        response = (
+            self.supabase
+            .table("messages")
+            .select(
+                "role,"
+                "content,"
+                "message_id,"
+                "response_mode,"
+                "processing_type"
+            )
+            .eq("user_id", self.user_id)
+            .eq("message_id", original_message_id)
+            .in_("role", ["user", "assistant"])
+            .execute()
+        )
+
+        user_message = ""
+        assistant_message = ""
+        response_mode = ""
+        processing_type = ""
+
+        for message in response.data or []:
+            role = str(message.get("role", "") or "")
+            content = str(message.get("content", "") or "").strip()
+
+            if role == "user":
+                user_message = content
+            elif role == "assistant":
+                assistant_message = content
+                response_mode = str(
+                    message.get("response_mode", "") or ""
+                )
+                processing_type = str(
+                    message.get("processing_type", "") or ""
+                )
+
+        if not user_message or not assistant_message:
+            return None
+
+        return {
+            "original_user_message": user_message,
+            "simple_answer": assistant_message,
+            "response_mode": response_mode,
+            "processing_type": processing_type,
+        }
+    #=====================================
+
+    # 同じ詳細回答がすでに保存されているか確認する
+    def get_existing_detail_response(
+        self,
+        detail_message_id: str,
+    ) -> dict[str, Any] | None:
+        response = (
+            self.supabase
+            .table("messages")
+            .select(
+                "id,"
+                "content,"
+                "message_id,"
+                "response_mode,"
+                "processing_type"
+            )
+            .eq("user_id", self.user_id)
+            .eq("message_id", detail_message_id)
+            .eq("role", "assistant")
+            .limit(1)
+            .execute()
+        )
+
+        if not response.data:
+            return None
+
+        return dict(response.data[0])
+    #=====================================
+
+    # 元の簡易回答を詳細化し、保存後に固定ポイントを消費する
+    def process_detail_request(
+        self,
+        *,
+        original_message_id: str,
+        detail_type: str,
+    ) -> dict[str, Any]:
+        detail_settings = {
+            "detailed_search": {
+                "simple_type": "simple_search",
+                "response_mode": "factual",
+                "user_message": (
+                    "この質問について、公式情報や適用条件、"
+                    "例外、注意点を含めて詳しく調べて。"
+                ),
+                "feature_type": "search_execution",
+            },
+            "detailed_analysis": {
+                "simple_type": "simple_analysis",
+                "response_mode": "analysis",
+                "user_message": (
+                    "この質問について、重要な判断材料、"
+                    "リスク、結論の根拠を含めて詳しく分析して。"
+                ),
+                "feature_type": "chat",
+            },
+            "detailed_search_analysis": {
+                "simple_type": "simple_search_analysis",
+                "response_mode": "analysis",
+                "user_message": (
+                    "この質問について、最新情報を確認し、"
+                    "重要な判断材料やリスク、結論の根拠を含めて"
+                    "詳しく分析して。"
+                ),
+                "feature_type": "search_execution",
+            },
+        }
+
+        detail_config = detail_settings.get(detail_type)
+
+        if detail_config is None:
+            return {
+                "status": "invalid_detail_type",
+                "detail_type": detail_type,
+                "answer": "",
+                "point_status": "not_processed",
+            }
+
+        message_pair = self.get_original_message_pair(
+            original_message_id,
+        )
+
+        if message_pair is None:
+            return {
+                "status": "original_message_not_found",
+                "detail_type": detail_type,
+                "answer": "",
+                "point_status": "not_processed",
+            }
+
+        original_processing_type = str(
+            message_pair.get("processing_type", "") or ""
+        )
+
+        if original_processing_type != detail_config["simple_type"]:
+            return {
+                "status": "processing_type_mismatch",
+                "detail_type": detail_type,
+                "answer": "",
+                "point_status": "not_processed",
+            }
+
+        detail_message_id = (
+            f"detail_{original_message_id}_{detail_type}"
+        )
+        detail_operation_id = (
+            f"detail_points:{self.user_id}:"
+            f"{original_message_id}:{detail_type}"
+        )
+
+        existing_detail = self.get_existing_detail_response(
+            detail_message_id,
+        )
+
+        if existing_detail is not None:
+            return {
+                "status": "already_exists",
+                "detail_type": detail_type,
+                "answer": str(
+                    existing_detail.get("content", "") or ""
+                ),
+                "message_id": detail_message_id,
+                "point_status": "already_processed",
+            }
+
+        settings = UserSettingsService(
+            self.supabase,
+            self.user_id,
+        ).get_settings()
+        style_preset = str(
+            settings.get("style_preset", "") or ""
+        )
+        original_user_message = message_pair["original_user_message"]
+        simple_answer = message_pair["simple_answer"]
+
+        if detail_type == "detailed_search":
+            detail_result = self.generate_detailed_search_response(
+                style_preset=style_preset,
+                original_user_message=original_user_message,
+                simple_answer=simple_answer,
+            )
+        elif detail_type == "detailed_analysis":
+            detail_result = self.generate_detailed_analysis_response(
+                style_preset=style_preset,
+                original_user_message=original_user_message,
+                simple_answer=simple_answer,
+            )
+        else:
+            detail_result = (
+                self.generate_detailed_search_analysis_response(
+                    style_preset=style_preset,
+                    original_user_message=original_user_message,
+                    simple_answer=simple_answer,
+                )
+            )
+
+        if not detail_result.get("success", False):
+            return {
+                "status": "generation_error",
+                "detail_type": detail_type,
+                "answer": "",
+                "point_status": "not_processed",
+                "error_message": str(
+                    detail_result.get(
+                        "error_message",
+                        "詳細回答を作成できませんでした。",
+                    ) or "詳細回答を作成できませんでした。"
+                ),
+            }
+
+        detail_answer = str(
+            detail_result.get("answer", "") or ""
+        ).strip()
+
+        if not detail_answer:
+            return {
+                "status": "generation_error",
+                "detail_type": detail_type,
+                "answer": "",
+                "point_status": "not_processed",
+                "error_message": "詳細回答が空でした。",
+            }
+
+        self.save_message(
+            role="user",
+            content=str(detail_config["user_message"]),
+            message_id=detail_message_id,
+            response_mode=str(detail_config["response_mode"]),
+            processing_type=detail_type,
+            parent_message_id=original_message_id,
+        )
+        self.save_message(
+            role="assistant",
+            content=detail_answer,
+            message_id=detail_message_id,
+            response_mode=str(detail_config["response_mode"]),
+            processing_type=detail_type,
+            parent_message_id=original_message_id,
+        )
+
+        point_service = PointService(
+            self.supabase,
+            self.user_id,
+        )
+        point_result = point_service.use_detail_feature_points(
+            detail_type=detail_type,
+            operation_id=detail_operation_id,
+            reference_id=detail_message_id,
+        )
+        point_status = str(
+            point_result.get("result_status", "error") or "error"
+        )
+        point_consumed = point_status in {
+            "used",
+            "already_processed",
+        }
+
+        detail_in_tokens = int(
+            detail_result.get("in_tokens", 0) or 0
+        )
+        detail_out_tokens = int(
+            detail_result.get("out_tokens", 0) or 0
+        )
+
+        self.add_permanent_tokens(
+            str(detail_config["feature_type"]),
+            detail_in_tokens,
+            detail_out_tokens,
+        )
+
+        if detail_type in {
+            "detailed_search",
+            "detailed_search_analysis",
+        }:
+            try:
+                self.supabase.table("search_logs").insert({
+                    "user_id": self.user_id,
+                    "search_query": original_user_message,
+                }).execute()
+            except Exception as error:
+                print(
+                    "詳細検索ログ保存エラー: "
+                    f"{type(error).__name__}: {error}"
+                )
+
+        return {
+            "status": (
+                "success"
+                if point_consumed
+                else "point_processing_error"
+            ),
+            "detail_type": detail_type,
+            "answer": detail_answer,
+            "message_id": detail_message_id,
+            "point_status": point_status,
+            "current_balance": int(
+                point_result.get("current_balance", 0) or 0
+            ),
+            "transaction_id": point_result.get("transaction_id"),
+            "in_tokens": detail_in_tokens,
+            "out_tokens": detail_out_tokens,
+            "cost": float(
+                detail_result.get("api_cost", 0.0) or 0.0
+            ),
+            "provider": str(
+                detail_result.get("provider", "") or ""
+            ),
+            "model_name": str(
+                detail_result.get("model_name", "") or ""
+            ),
+        }
+    #=====================================
+
     # 会話メッセージを回答モード・処理種別とともに保存する
     def save_message(
         self,
@@ -366,8 +1195,11 @@ class NormalChatService:
         message_id: str,
         response_mode: str = "conversation",
         processing_type: str = "normal_chat",
+        parent_message_id: str | None = None,
+        requires_estimation: bool = False,
+        general_calculation_result: dict[str, Any] | None = None,
     ) -> None:
-        self.supabase.table("messages").insert({
+        message_data = {
             "user_id": self.user_id,
             "role": role,
             "content": content,
@@ -375,7 +1207,13 @@ class NormalChatService:
             "response_mode": response_mode,
             "processing_type": processing_type,
             "chat_room": "talk",
-        }).execute()
+            "parent_message_id": parent_message_id,
+            "requires_estimation": requires_estimation,
+            "general_calculation_result": general_calculation_result,
+        }
+
+        self.supabase.table("messages").insert(message_data).execute()
+    #=====================================
 
     # 回答生成後に同一会話ターンのモード・処理種別を更新する
     def update_message_processing_metadata(

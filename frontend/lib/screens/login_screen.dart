@@ -1,7 +1,7 @@
-import 'package:material_ui/material_ui.dart';
+﻿import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'real_estate_chat_screen.dart';
+import 'chat_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -37,7 +37,7 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
 
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(builder: (_) => const RealEstateChatScreen()),
+        MaterialPageRoute<void>(builder: (_) => const ChatScreen()),
       );
     } on AuthException {
       if (!mounted) return;

@@ -1,5 +1,4 @@
-from typing import Literal
-
+from typing import Any, Literal
 from pydantic import BaseModel
 
 
@@ -336,3 +335,186 @@ class NormalChatResponse(BaseModel):
     response_mode: str
     processing_type: str
     need_search: bool
+
+class NormalChatDetailRequest(BaseModel):
+    original_message_id: str
+    detail_type: Literal[
+        "detailed_search",
+        "detailed_analysis",
+        "detailed_search_analysis",
+    ]
+
+class NormalChatDetailResponse(BaseModel):
+    status: Literal[
+        "success",
+        "already_exists",
+        "invalid_detail_type",
+        "original_message_not_found",
+        "processing_type_mismatch",
+        "generation_error",
+        "point_processing_error",
+    ]
+    detail_type: str
+    answer: str
+    message_id: str | None = None
+    point_status: str
+    current_balance: int = 0
+    transaction_id: int | None = None
+    in_tokens: int = 0
+    out_tokens: int = 0
+    cost: float = 0.0
+    provider: str = ""
+    model_name: str = ""
+    error_message: str = ""
+
+class NormalChatHistoryMessage(BaseModel):
+    id: int | str
+    role: str
+    content: str
+    message_id: str
+    response_mode: str | None = None
+    processing_type: str | None = None
+    requires_estimation: bool = False
+    general_calculation_result: dict[str, Any] | None = None
+    parent_message_id: str | None = None
+    chat_room: str
+    plan_project_id: int | str | None = None
+    created_at: str
+
+class NormalChatHistoryResponse(BaseModel):
+    status: Literal["success"]
+    messages: list[NormalChatHistoryMessage]
+
+class PointBalanceResponse(BaseModel):
+    status: Literal["success"]
+    available_points: int
+    lifetime_earned_points: int
+    lifetime_used_points: int
+    lifetime_expired_points: int
+
+class PointTransaction(BaseModel):
+    id: int
+    transaction_type: str
+    points: int
+    balance_after: int
+    reason_code: str
+    description: str | None = None
+    reference_id: str | None = None
+    operation_id: str | None = None
+    expires_at: str | None = None
+    created_at: str
+
+class PointTransactionsResponse(BaseModel):
+    status: Literal["success"]
+    transactions: list[PointTransaction]
+
+class ActiveEntitlement(BaseModel):
+    entitlement_code: str
+    quantity: int | None = None
+    starts_at: str
+    expires_at: str
+    status: str
+    source_product_code: str | None = None
+    updated_at: str
+
+class ActiveEntitlementsResponse(BaseModel):
+    status: Literal["success"]
+    entitlements: list[ActiveEntitlement]
+
+class ActiveEntitlementGrant(BaseModel):
+    id: int
+    entitlement_code: str
+    quantity: int
+    starts_at: str
+    expires_at: str
+    status: str
+    source_product_code: str | None = None
+    source_transaction_id: int | None = None
+    created_at: str
+
+class ActiveEntitlementGrantsResponse(BaseModel):
+    status: Literal["success"]
+    grants: list[ActiveEntitlementGrant]
+
+class PointProduct(BaseModel):
+    product_code: str
+    product_name: str
+    product_description: str | None = None
+    product_category: str
+    point_cost: int
+    entitlement_code: str
+    duration_days: int
+    quantity: int | None = None
+    display_order: int
+
+class PointProductsResponse(BaseModel):
+    status: Literal["success"]
+    products: list[PointProduct]
+
+class PointProductPurchaseRequest(BaseModel):
+    product_code: str
+    operation_id: str
+
+class PointProductPurchaseResponse(BaseModel):
+    status: Literal["success"]
+    result_status: str
+    current_balance: int
+    transaction_id: int | None = None
+    entitlement_code: str
+    entitlement_expires_at: str | None = None
+
+class RewardAdEligibilityResponse(BaseModel):
+    status: Literal["success"]
+    is_allowed: bool
+    result_status: str
+    placement_rewarded_count: int
+    total_rewarded_count: int
+    cooldown_remaining_seconds: int
+    placement_daily_limit: int
+    total_daily_limit: int
+
+class SavedChatCreateRequest(BaseModel):
+    original_message_id: str
+
+class SavedChatCreateResponse(BaseModel):
+    result_status: Literal[
+        "saved",
+        "already_saved",
+        "feature_unavailable",
+        "limit_reached",
+        "invalid_message_id",
+        "message_not_found",
+        "error",
+    ]
+    saved_chat_id: int | None = None
+    saved_count: int = 0
+    save_limit: int = 0
+
+class SavedChatStatusResponse(BaseModel):
+    plan_code: str
+    saved_count: int
+    save_limit: int
+    remaining_count: int
+    is_available: bool
+    is_limit_reached: bool
+
+class SavedChatItem(BaseModel):
+    id: int
+    title: str
+    summary: str | None = None
+    message_id: str | None = None
+    user_message: str | None = None
+    assistant_message: str | None = None
+    original_message_id: str | None = None
+    created_at: str
+    updated_at: str
+
+class SavedChatListResponse(BaseModel):
+    saved_chats: list[SavedChatItem]
+
+class SavedChatDeleteResponse(BaseModel):
+    result_status: Literal[
+        "deleted",
+        "not_found",
+        "error",
+    ]

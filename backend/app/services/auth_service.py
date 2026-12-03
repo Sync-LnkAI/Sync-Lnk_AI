@@ -1,3 +1,4 @@
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -55,13 +56,35 @@ def get_authenticated_user(
 
         auth_user_id = str(auth_user.id).strip()
 
-        link_response = (
-            client.table("user_id_links")
-            .select("legacy_user_id")
-            .eq("auth_user_id", auth_user_id)
-            .maybe_single()
-            .execute()
-        )
+        try:
+            link_response = (
+                client.table("user_id_links")
+                .select("legacy_user_id")
+                .eq("auth_user_id", auth_user_id)
+                .maybe_single()
+                .execute()
+            )
+        except Exception as error:
+            error_code = str(getattr(error, "code", "") or "")
+            error_text = str(error)
+
+            if (
+                error_code != "PGRST303"
+                and "JWT issued at future" not in error_text
+            ):
+                raise
+
+            time.sleep(0.5)
+
+            retry_client = create_authenticated_supabase(access_token)
+            link_response = (
+                retry_client.table("user_id_links")
+                .select("legacy_user_id")
+                .eq("auth_user_id", auth_user_id)
+                .maybe_single()
+                .execute()
+            )
+            client = retry_client
         link_data = getattr(link_response, "data", None) or {}
 
         if not link_data:
@@ -79,6 +102,7 @@ def get_authenticated_user(
     except HTTPException:
         raise
     except Exception as error:
+        print(f"認証ユーザー取得エラー: {type(error).__name__}: {error}")
         raise HTTPException(
             status_code=401,
             detail="認証情報を確認できませんでした",

@@ -22,14 +22,10 @@ class NormalChatApiService {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $accessToken',
       },
-      body: jsonEncode({
-        'user_input': userInput,
-      }),
+      body: jsonEncode({'user_input': userInput}),
     );
 
-    final body = jsonDecode(
-      utf8.decode(response.bodyBytes),
-    );
+    final body = jsonDecode(utf8.decode(response.bodyBytes));
 
     if (response.statusCode != 200) {
       final detail = body is Map ? body['detail'] : null;
@@ -40,4 +36,72 @@ class NormalChatApiService {
 
     return responseData;
   }
+  //==========================================
+
+  // 元の簡易回答を指定された詳細処理で再生成する
+  Future<Map<String, dynamic>> getDetail({
+    required String originalMessageId,
+    required String detailType,
+  }) async {
+    final accessToken =
+        Supabase.instance.client.auth.currentSession?.accessToken;
+
+    if (accessToken == null || accessToken.isEmpty) {
+      throw Exception('ログイン情報を確認できませんでした');
+    }
+
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/v1/normal-chat/detail'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $accessToken',
+      },
+      body: jsonEncode({
+        'original_message_id': originalMessageId,
+        'detail_type': detailType,
+      }),
+    );
+    final body = jsonDecode(utf8.decode(response.bodyBytes));
+
+    if (response.statusCode != 200) {
+      final detail = body is Map ? body['detail'] : null;
+      throw Exception(detail ?? '詳細回答を取得できませんでした');
+    }
+
+    return Map<String, dynamic>.from(body as Map);
+  }
+  //==========================================
+
+  // 通常会話ルームの直近メッセージを古い順で取得する
+  Future<List<Map<String, dynamic>>> getMessages({int limit = 100}) async {
+    final accessToken =
+        Supabase.instance.client.auth.currentSession?.accessToken;
+
+    if (accessToken == null || accessToken.isEmpty) {
+      throw Exception('ログイン情報を確認できませんでした');
+    }
+
+    final safeLimit = limit.clamp(1, 100);
+    final uri = Uri.parse('$baseUrl/api/v1/normal-chat/messages')
+        .replace(queryParameters: {'limit': safeLimit.toString()});
+
+    final response = await http.get(
+      uri,
+      headers: {'Authorization': 'Bearer $accessToken'},
+    );
+    final body = jsonDecode(utf8.decode(response.bodyBytes));
+
+    if (response.statusCode != 200) {
+      final detail = body is Map ? body['detail'] : null;
+      throw Exception(detail ?? '会話履歴を取得できませんでした');
+    }
+
+    final responseData = Map<String, dynamic>.from(body as Map);
+    final messages = responseData['messages'] as List? ?? [];
+
+    return messages
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
+  }
+  //================================================
 }

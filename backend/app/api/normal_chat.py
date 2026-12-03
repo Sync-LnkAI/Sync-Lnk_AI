@@ -3,6 +3,9 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 
 from backend.app.schemas.calculations import (
+    NormalChatDetailRequest,
+    NormalChatDetailResponse,
+    NormalChatHistoryResponse,
     NormalChatRequest,
     NormalChatResponse,
 )
@@ -86,3 +89,57 @@ def normal_chat(
         "processing_type": processing_type,
         "need_search": bool(result.get("need_search", False)),
     }
+#==========================================================
+
+# 元の簡易回答を指定された詳細処理で再生成する
+@router.post(
+    "/detail",
+    response_model=NormalChatDetailResponse,
+)
+def normal_chat_detail(
+    request: NormalChatDetailRequest,
+    user: AuthenticatedUser = Depends(get_authenticated_user),
+):
+    original_message_id = str(
+        request.original_message_id or ""
+    ).strip()
+    detail_type = str(request.detail_type or "").strip()
+
+    if not original_message_id:
+        raise HTTPException(
+            status_code=400,
+            detail="元のメッセージIDを確認できませんでした",
+        )
+
+    service = NormalChatService(
+        user.supabase,
+        user.legacy_user_id,
+    )
+    result = service.process_detail_request(
+        original_message_id=original_message_id,
+        detail_type=detail_type,
+    )
+
+    return result
+#==========================================================
+
+# 通常会話ルームの直近メッセージを古い順で取得する
+@router.get(
+    "/messages",
+    response_model=NormalChatHistoryResponse,
+)
+def get_normal_chat_messages(
+    limit: int = 100,
+    user: AuthenticatedUser = Depends(get_authenticated_user),
+):
+    service = NormalChatService(
+        user.supabase,
+        user.legacy_user_id,
+    )
+    messages = service.get_messages(limit=limit)
+
+    return {
+        "status": "success",
+        "messages": messages,
+    }
+#==========================================================
