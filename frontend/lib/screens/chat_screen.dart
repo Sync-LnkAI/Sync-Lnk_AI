@@ -12,7 +12,9 @@ import '../services/point_api_service.dart';
 import '../services/saved_chat_api_service.dart';
 
 class ChatScreen extends StatefulWidget {
-  const ChatScreen({super.key});
+  const ChatScreen({super.key, this.onMenuPressed});
+
+  final VoidCallback? onMenuPressed;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -108,6 +110,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   bool _isDetailLoading = false;
   String? _savingChatMessageId;
+  Set<String> _savedChatMessageIds = {};
 
   Map<String, dynamic> _pointBalance = {};
   String? _purchasingProductCode;
@@ -153,6 +156,7 @@ class _ChatScreenState extends State<ChatScreen> {
           _loadUserSettings(),
           _loadPointBalance(),
           _loadNormalChatMessages(),
+          _loadSavedChatMessageIds(),
         ]);
         return;
       }
@@ -216,6 +220,27 @@ class _ChatScreenState extends State<ChatScreen> {
       });
     } catch (error) {
       debugPrint('会話履歴取得エラー: $error');
+    }
+  }
+  //================================================
+
+  // 保存済み会話の元メッセージIDを取得する
+  Future<void> _loadSavedChatMessageIds() async {
+    try {
+      final savedChats = await _savedChatApi.getSavedChats();
+
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _savedChatMessageIds = savedChats
+            .map((chat) => chat['original_message_id']?.toString().trim() ?? '')
+            .where((messageId) => messageId.isNotEmpty)
+            .toSet();
+      });
+    } catch (error) {
+      debugPrint('保存済み会話ID取得エラー: $error');
     }
   }
   //================================================
@@ -421,7 +446,11 @@ class _ChatScreenState extends State<ChatScreen> {
                       height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Icon(Icons.star_border),
+                  : Icon(
+                      _savedChatMessageIds.contains(messageId)
+                          ? Icons.star
+                          : Icons.star_border,
+                    ),
               tooltip: '会話保存',
               visualDensity: VisualDensity.compact,
             ),
@@ -1585,6 +1614,12 @@ class _ChatScreenState extends State<ChatScreen> {
         return;
       }
 
+      if (resultStatus == 'saved' || resultStatus == 'already_saved') {
+        setState(() {
+          _savedChatMessageIds.add(messageId);
+        });
+      }
+
       final message = switch (resultStatus) {
         'saved' => '✅ 会話を保存しました（$savedCount / $saveLimit件）',
         'already_saved' => 'この会話はすでに保存されています。',
@@ -1985,6 +2020,21 @@ class _ChatScreenState extends State<ChatScreen> {
     return Scaffold(
       appBar: AppBar(
         centerTitle: true,
+        backgroundColor: _colorTheme.backgroundColors.first,
+        foregroundColor: _colorTheme.textColor,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Container(height: 1, color: _colorTheme.borderColor),
+        ),
+        leading: widget.onMenuPressed == null
+            ? null
+            : IconButton(
+                onPressed: widget.onMenuPressed,
+                icon: const Icon(Icons.menu),
+                tooltip: 'メニュー',
+              ),
         title: const Text(
           'Sync-Lnk // AI',
           style: TextStyle(

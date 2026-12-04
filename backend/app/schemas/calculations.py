@@ -518,3 +518,28 @@ class SavedChatDeleteResponse(BaseModel):
         "not_found",
         "error",
     ]
+class MemoryItem(BaseModel):
+    id: int
+    fact: str
+    source: str
+    category: str | None = None
+    updated_at: str | None = None
+
+class MemoryRoomResponse(BaseModel):
+    plan_code: str
+    can_view: bool
+    can_edit: bool
+    memories: list[MemoryItem]
+
+class MemoryUpdateRequest(BaseModel):
+    fact: str
+
+class MemoryUpdateResponse(BaseModel):
+    result_status: Literal[
+        "updated",
+        "feature_unavailable",
+        "invalid_fact",
+        "not_found",
+        "error",
+    ]
+    plan_code: str
