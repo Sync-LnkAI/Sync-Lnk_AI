@@ -1,7 +1,8 @@
+import uuid
 from decimal import Decimal, ROUND_HALF_UP
 import inspect
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from backend.app.config import get_background_ai_config
 from backend.app.schemas.calculations import (
@@ -9,6 +10,8 @@ from backend.app.schemas.calculations import (
     RealEstateExtractResponse,
     RealEstateCalculateFromTextRequest,
     RealEstateCalculateFromTextResponse,
+    RealEstateConversationTurnSaveRequest,
+    RealEstateConversationTurnSaveResponse,
 )
 from backend.app.schemas.common import ErrorResponse
 from backend.app.services.ai_clients import (
@@ -26,12 +29,19 @@ from backend.app.calculations.general import (
     calculate_building_depreciation,
     calculate_real_estate_sale,
 )
+from backend.app.calculations.display import make_json_safe
 from backend.app.services.real_estate_normalizer import (
     extract_explicit_real_estate_amounts,
     extract_simple_real_estate_amount_update,
     get_real_estate_sale_missing_fields,
     normalize_real_estate_sale_arguments,
 )
+from backend.app.services.auth_service import (
+    AuthenticatedUser,
+    get_authenticated_user,
+)
+from backend.app.services.normal_chat_service import NormalChatService
+
 
 router = APIRouter(prefix="/real-estate", tags=["real-estate"])
 
@@ -287,6 +297,53 @@ def generate_backend_ai_response(**kwargs):
     )
 # ======================================================
 
+# 不動産売却計算の途中会話を履歴へ保存する
+@router.post(
+    "/conversation-turn",
+    response_model=RealEstateConversationTurnSaveResponse,
+)
+def save_real_estate_conversation_turn(
+    request: RealEstateConversationTurnSaveRequest,
+    user: AuthenticatedUser = Depends(get_authenticated_user),
+):
+    user_content = str(request.user_content or "").strip()
+    assistant_content = str(request.assistant_content or "").strip()
+
+    if not user_content or not assistant_content:
+        raise HTTPException(
+            status_code=400,
+            detail="保存する会話内容を確認できませんでした",
+        )
+
+    message_id = (
+        str(request.message_id or "").strip()
+        or str(uuid.uuid4())
+    )
+    service = NormalChatService(
+        user.supabase,
+        user.legacy_user_id,
+    )
+    service.save_message(
+        role="user",
+        content=user_content,
+        message_id=message_id,
+        response_mode="analysis",
+        processing_type="real_estate_calculation",
+    )
+    service.save_message(
+        role="assistant",
+        content=assistant_content,
+        message_id=message_id,
+        response_mode="analysis",
+        processing_type="real_estate_calculation",
+    )
+
+    return {
+        "status": "saved",
+        "message_id": message_id,
+    }
+# ======================================================
+
 @router.post(
     "/extract",
     response_model=RealEstateExtractResponse,
@@ -356,9 +413,20 @@ def extract_real_estate(
     }
 )
 def calculate_real_estate_from_text(
-    request: RealEstateCalculateFromTextRequest
+    request: RealEstateCalculateFromTextRequest,
+    user: AuthenticatedUser = Depends(get_authenticated_user),
 ):
     try:
+        service = NormalChatService(user.supabase, user.legacy_user_id)
+        message_id = str(request.message_id or "").strip() or str(uuid.uuid4())
+        user_input = str(request.user_input or "").strip()
+        history_user_content = str(
+            request.history_user_content or user_input
+        ).strip()
+        leading_assistant_content = str(
+            request.leading_assistant_content or ""
+        ).strip()
+
         provider, model_name = get_background_ai_config()
         extracted = extract_real_estate_sale_parameters(
             user_input=request.user_input,
@@ -477,13 +545,20 @@ def calculate_real_estate_from_text(
                 for field in missing_fields
             ]
 
+            follow_up_message = build_follow_up_message(missing_fields)
+            if leading_assistant_content and follow_up_message:
+                follow_up_message = (
+                    f"{leading_assistant_content}\n\n"
+                    f"{follow_up_message}"
+                )
+
             return {
                 "status": "missing_fields",
                 "extraction_type": "real_estate_sale",
                 "arguments": arguments,
                 "missing_fields": missing_fields,
                 "missing_field_labels": missing_field_labels,
-                "follow_up_message": build_follow_up_message(missing_fields),
+                "follow_up_message": follow_up_message,
                 "result_message": None,
                 "result": None,
                 "in_tokens": in_tokens,
@@ -639,6 +714,34 @@ def calculate_real_estate_from_text(
             building_tax_basis_warning
         )
 
+        result_message = build_result_message(result)
+        if leading_assistant_content and result_message:
+            result_message = f"{leading_assistant_content}\n\n{result_message}"
+        safe_result = make_json_safe(result)
+        calculation_result = {
+            "status": "success",
+            "calculation_type": "real_estate_sale",
+            "result": safe_result,
+            "case_id": request.case_id,
+            "case_name": str(request.case_name or "").strip(),
+        }
+
+        service.save_message(
+            role="user",
+            content=history_user_content,
+            message_id=message_id,
+            response_mode="analysis",
+            processing_type="real_estate_calculation",
+        )
+        service.save_message(
+            role="assistant",
+            content=result_message,
+            message_id=message_id,
+            response_mode="analysis",
+            processing_type="real_estate_calculation",
+            general_calculation_result=calculation_result,
+        )
+
         return {
             "status": "success",
             "extraction_type": "real_estate_sale",
@@ -646,8 +749,8 @@ def calculate_real_estate_from_text(
             "missing_fields": [],
             "missing_field_labels": [],
             "follow_up_message": None,
-            "result_message": build_result_message(result),
-            "result": result,
+            "result_message": result_message,
+            "result": safe_result,
             "in_tokens": in_tokens,
             "out_tokens": out_tokens,
             "cost": cost

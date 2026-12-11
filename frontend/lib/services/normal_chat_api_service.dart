@@ -8,7 +8,10 @@ class NormalChatApiService {
 
   final String baseUrl;
 
-  Future<Map<String, dynamic>> sendMessage(String userInput) async {
+  Future<Map<String, dynamic>> sendMessage(
+    String userInput, {
+    String requestId = '',
+  }) async {
     final accessToken =
         Supabase.instance.client.auth.currentSession?.accessToken;
 
@@ -22,7 +25,7 @@ class NormalChatApiService {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $accessToken',
       },
-      body: jsonEncode({'user_input': userInput}),
+      body: jsonEncode({'user_input': userInput, 'request_id': requestId}),
     );
 
     final body = jsonDecode(utf8.decode(response.bodyBytes));
@@ -42,6 +45,7 @@ class NormalChatApiService {
   Future<Map<String, dynamic>> getDetail({
     required String originalMessageId,
     required String detailType,
+    String userMessage = '',
   }) async {
     final accessToken =
         Supabase.instance.client.auth.currentSession?.accessToken;
@@ -59,8 +63,10 @@ class NormalChatApiService {
       body: jsonEncode({
         'original_message_id': originalMessageId,
         'detail_type': detailType,
+        'user_message': userMessage,
       }),
     );
+
     final body = jsonDecode(utf8.decode(response.bodyBytes));
 
     if (response.statusCode != 200) {

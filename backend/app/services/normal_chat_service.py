@@ -44,6 +44,7 @@ from backend.app.services.normal_chat_prompts import (
 )
 from backend.app.services.user_settings_service import UserSettingsService
 from backend.app.services.point_service import PointService
+from backend.app.calculations.display import build_detailed_calculation_context
 
 
 tokenizer = Tokenizer()
@@ -863,20 +864,16 @@ class NormalChatService:
         return messages
     #=====================================
 
-    # 元の会話ターンからユーザー質問と簡易回答を取得する
+    # 元のユーザー質問と簡易回答を取得する
     def get_original_message_pair(
         self,
         original_message_id: str,
-    ) -> dict[str, str] | None:
+    ) -> dict[str, Any] | None:
         response = (
-            self.supabase
-            .table("messages")
+            self.supabase.table("messages")
             .select(
-                "role,"
-                "content,"
-                "message_id,"
-                "response_mode,"
-                "processing_type"
+                "role,content,message_id,response_mode,"
+                "processing_type,general_calculation_result"
             )
             .eq("user_id", self.user_id)
             .eq("message_id", original_message_id)
@@ -888,6 +885,7 @@ class NormalChatService:
         assistant_message = ""
         response_mode = ""
         processing_type = ""
+        general_calculation_result = None
 
         for message in response.data or []:
             role = str(message.get("role", "") or "")
@@ -903,6 +901,12 @@ class NormalChatService:
                 processing_type = str(
                     message.get("processing_type", "") or ""
                 )
+                calculation_result = message.get(
+                    "general_calculation_result"
+                )
+
+                if isinstance(calculation_result, dict):
+                    general_calculation_result = calculation_result
 
         if not user_message or not assistant_message:
             return None
@@ -912,6 +916,7 @@ class NormalChatService:
             "simple_answer": assistant_message,
             "response_mode": response_mode,
             "processing_type": processing_type,
+            "general_calculation_result": general_calculation_result,
         }
     #=====================================
 
@@ -949,6 +954,7 @@ class NormalChatService:
         *,
         original_message_id: str,
         detail_type: str,
+        user_message: str = "",
     ) -> dict[str, Any]:
         detail_settings = {
             "detailed_search": {
@@ -981,6 +987,7 @@ class NormalChatService:
             },
         }
 
+        start_time = time.perf_counter()
         detail_config = detail_settings.get(detail_type)
 
         if detail_config is None:
@@ -1007,7 +1014,14 @@ class NormalChatService:
             message_pair.get("processing_type", "") or ""
         )
 
-        if original_processing_type != detail_config["simple_type"]:
+        allowed_processing_types = {
+            str(detail_config["simple_type"]),
+        }
+
+        if detail_type == "detailed_analysis":
+            allowed_processing_types.add("real_estate_calculation")
+
+        if original_processing_type not in allowed_processing_types:
             return {
                 "status": "processing_type_mismatch",
                 "detail_type": detail_type,
@@ -1047,7 +1061,28 @@ class NormalChatService:
         )
         original_user_message = message_pair["original_user_message"]
         simple_answer = message_pair["simple_answer"]
+        general_calculation_result = message_pair.get(
+            "general_calculation_result"
+        )
+        general_calculation_context = ""
+        calculation_type = ""
 
+        if isinstance(general_calculation_result, dict):
+            general_calculation_context, calculation_type = (
+                build_detailed_calculation_context(
+                    general_calculation_result,
+                    user_input=original_user_message,
+                )
+            )
+        
+        detail_user_message = str(detail_config["user_message"])
+        if calculation_type == "real_estate_sale":
+            detail_user_message = "この不動産売却計算を詳しく分析して。"
+        elif general_calculation_context:
+            detail_user_message = "この計算の条件、計算方法、結果の意味を詳しく説明して。"
+        if user_message.strip():
+            detail_user_message = user_message.strip()
+        
         if detail_type == "detailed_search":
             detail_result = self.generate_detailed_search_response(
                 style_preset=style_preset,
@@ -1059,6 +1094,8 @@ class NormalChatService:
                 style_preset=style_preset,
                 original_user_message=original_user_message,
                 simple_answer=simple_answer,
+                general_calculation_context=general_calculation_context,
+                calculation_type=calculation_type,
             )
         else:
             detail_result = (
@@ -1098,7 +1135,7 @@ class NormalChatService:
 
         self.save_message(
             role="user",
-            content=str(detail_config["user_message"]),
+            content=detail_user_message,
             message_id=detail_message_id,
             response_mode=str(detail_config["response_mode"]),
             processing_type=detail_type,
@@ -1158,6 +1195,25 @@ class NormalChatService:
                     f"{type(error).__name__}: {error}"
                 )
 
+        # 詳細回答の処理結果を既存の監査ログへ保存する
+        self.save_detail_success_audit_log(
+            processing_time=time.perf_counter() - start_time,
+            in_tokens=detail_in_tokens,
+            out_tokens=detail_out_tokens,
+            api_cost=float(detail_result.get("api_cost", 0.0) or 0.0),
+            provider=str(detail_result.get("provider", "") or ""),
+            model_name=str(detail_result.get("model_name", "") or ""),
+            detail_type=detail_type,
+            point_cost={
+                "detailed_search": 5,
+                "detailed_analysis": 5,
+                "detailed_search_analysis": 10,
+            }.get(detail_type, 0),
+            point_status=point_status,
+            audit_message_id=detail_message_id,
+            original_message_id=original_message_id,
+        )
+
         return {
             "status": (
                 "success"
@@ -1198,12 +1254,14 @@ class NormalChatService:
         parent_message_id: str | None = None,
         requires_estimation: bool = False,
         general_calculation_result: dict[str, Any] | None = None,
+        request_id: str | None = None,
     ) -> None:
         message_data = {
             "user_id": self.user_id,
             "role": role,
             "content": content,
             "message_id": message_id,
+            "request_id": request_id or None,
             "response_mode": response_mode,
             "processing_type": processing_type,
             "chat_room": "talk",
@@ -2373,6 +2431,60 @@ class NormalChatService:
                 f"{type(audit_error).__name__}: {audit_error}"
             )
 
+    #=====================================
+
+    # 詳細回答の成功結果を監査ログへ保存する
+    def save_detail_success_audit_log(
+        self,
+        *,
+        processing_time: float,
+        in_tokens: int,
+        out_tokens: int,
+        api_cost: float,
+        provider: str,
+        model_name: str,
+        detail_type: str,
+        point_cost: int,
+        point_status: str,
+        audit_message_id: str,
+        original_message_id: str = "",
+    ) -> None:
+        try:
+            self.supabase.table("system_audit_logs").insert({
+                "user_id": self.user_id,
+                "user_plan": self.get_current_plan_code(),
+                "event_type": "CHAT_SUCCESS" if point_status in {"used", "already_processed"} else "DETAIL_POINT_PROCESSING_ERROR",
+                "processing_time": float(processing_time or 0.0),
+                "in_tokens": int(in_tokens or 0),
+                "out_tokens": int(out_tokens or 0),
+                "api_cost": float(api_cost or 0.0),
+                "details": (
+                    f"provider={provider}"
+                    f" | model={model_name}"
+                    f" | response_route={detail_type}_direct"
+                    f" | 処理区分={detail_type}"
+                    f" | 回答モード={'factual' if detail_type == 'detailed_search' else 'analysis'}"
+                    f" | point_cost={point_cost}"
+                    f" | point_status={point_status}"
+                    f" | original_message_id={original_message_id}"
+                ),
+                "analysis_data": {
+                    "provider": provider,
+                    "model_name": model_name,
+                    "response_route": f"{detail_type}_direct",
+                    "processing_type": detail_type,
+                    "response_mode": "factual" if detail_type == "detailed_search" else "analysis",
+                    "point_cost": point_cost,
+                    "point_status": point_status,
+                    "original_message_id": original_message_id,
+                },
+                "message_id": str(audit_message_id or ""),
+            }).execute()
+        except Exception as error:
+            print(
+                "詳細回答監査ログ保存エラー: "
+                f"{type(error).__name__}: {error}"
+            )
     #=====================================
 
     # 検索語ごとの候補一覧とスコア内訳を監査ログへ保存する

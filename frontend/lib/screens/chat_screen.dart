@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
 
 import '../config/app_config.dart';
 import '../models/real_estate_response.dart';
@@ -98,6 +99,9 @@ class _DashedDividerPainter extends CustomPainter {
 class _ChatScreenState extends State<ChatScreen> {
   final _controller = TextEditingController();
   final _scrollController = ScrollController();
+
+  bool _isInitialScrollPending = false;
+
   final _messages = <String>[];
   final _historyMessages = <Map<String, dynamic>>[];
   final _previousArguments = <String, dynamic>{};
@@ -126,6 +130,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _calculationPending = false;
   bool _isLoading = false;
   String? _lastFailedInput;
+  String? _normalChatRequestId;
   String? _lastSuccessfulResultMessage;
   String? _lastMissingFieldsMessage;
 
@@ -141,6 +146,42 @@ class _ChatScreenState extends State<ChatScreen> {
     super.initState();
     _loadInitialData();
   }
+
+  // 最下部が伸びなくなるまでフレーム単位で追従する
+  void _scheduleInitialScroll() {
+    if (!_isInitialScrollPending) return;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_isInitialScrollPending ||
+          !_scrollController.hasClients) {
+        return;
+      }
+
+      final currentMaxExtent = _scrollController.position.maxScrollExtent;
+
+      _scrollController.jumpTo(currentMaxExtent);
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            !_isInitialScrollPending ||
+            !_scrollController.hasClients) {
+          return;
+        }
+
+        final updatedMaxExtent = _scrollController.position.maxScrollExtent;
+
+        if ((updatedMaxExtent - currentMaxExtent).abs() > 0.5) {
+          _scheduleInitialScroll();
+          return;
+        }
+
+        _scrollController.jumpTo(updatedMaxExtent);
+        _isInitialScrollPending = false;
+      });
+    });
+  }
+  //================================================
 
   // 認証セッションの復元を待って初期データを取得する
   Future<void> _loadInitialData() async {
@@ -158,6 +199,12 @@ class _ChatScreenState extends State<ChatScreen> {
           _loadNormalChatMessages(),
           _loadSavedChatMessageIds(),
         ]);
+
+        if (!mounted) return;
+
+        _isInitialScrollPending = true;
+        _scheduleInitialScroll();
+
         return;
       }
 
@@ -211,12 +258,6 @@ class _ChatScreenState extends State<ChatScreen> {
         _historyMessages
           ..clear()
           ..addAll(messages);
-      });
-
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_scrollController.hasClients) return;
-
-        _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
       });
     } catch (error) {
       debugPrint('会話履歴取得エラー: $error');
@@ -328,11 +369,37 @@ class _ChatScreenState extends State<ChatScreen> {
   }
   //================================================
 
+  // 会話入力が詳細回答の依頼か判定する
+  bool _isDetailRequestMessage(String inputText) {
+    final text = inputText.replaceAll(RegExp(r'\s+'), '').trim();
+    const detailPhrases = [
+      '詳細を教えて',
+      '詳しく教えて',
+      '詳細出して',
+      '詳細を出して',
+      '詳しく出して',
+      '詳しく分析して',
+      '詳細に分析して',
+      'もっと詳しく',
+      '詳細回答を作って',
+      '詳しい回答を作って',
+      '詳細を表示して',
+      '詳細に表示して',
+      '詳しく表示して',
+      '詳細表示して',
+      '詳細回答を表示して',
+      '詳しい回答を表示して',
+    ];
+    return detailPhrases.any(text.contains);
+  }
+  //================================================
+
   // 簡易処理種別に対応する詳細処理種別を返す
   String? _getDetailType(String processingType) {
     return switch (processingType) {
       'simple_search' => 'detailed_search',
       'simple_analysis' => 'detailed_analysis',
+      'real_estate_calculation' => 'detailed_analysis',
       'simple_search_analysis' => 'detailed_search_analysis',
       _ => null,
     };
@@ -344,6 +411,7 @@ class _ChatScreenState extends State<ChatScreen> {
     return switch (processingType) {
       'simple_search' => '🔎 詳しく調べる（5pt）',
       'simple_analysis' => '📊 詳しく分析する（5pt）',
+      'real_estate_calculation' => '📊 計算結果を詳しく見る（5pt）',
       'simple_search_analysis' => '🔎📊 詳しく調べて分析する（10pt）',
       _ => null,
     };
@@ -377,6 +445,12 @@ class _ChatScreenState extends State<ChatScreen> {
     final detailCompleted = turn['detail_completed'] == true;
     final detailType = _getDetailType(processingType);
     final detailButtonLabel = _getDetailButtonLabel(processingType);
+    final generalCalculationResult = turn['general_calculation_result'];
+    final isRealEstateSuccess =
+        processingType != 'real_estate_calculation' ||
+        generalCalculationResult is Map &&
+            generalCalculationResult['status'] == 'success' &&
+            generalCalculationResult['calculation_type'] == 'real_estate_sale';
 
     final canRequestDetail =
         messageId.isNotEmpty &&
@@ -385,7 +459,8 @@ class _ChatScreenState extends State<ChatScreen> {
         parentMessageId.isEmpty &&
         !detailCompleted &&
         detailType != null &&
-        detailButtonLabel != null;
+        detailButtonLabel != null &&
+        isRealEstateSuccess;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
@@ -1103,21 +1178,39 @@ class _ChatScreenState extends State<ChatScreen> {
     _selectingCase = false;
   }
 
-  void _finishCalculation({bool addUserMessage = false}) {
-    setState(() {
-      if (addUserMessage) {
-        _messages.add('$_displayUserName: 計算終了');
-      }
+  // 不動産売却計算を終了して状態と表示を更新する
+  Future<void> _finishCalculation({String userContent = '計算終了'}) async {
+    const assistantContent = '計算を終了しました。';
 
+    try {
+      await _api.saveConversationTurn(
+        userContent: userContent,
+        assistantContent: assistantContent,
+      );
+    } catch (error) {
+      debugPrint('計算終了履歴保存エラー: $error');
+    }
+
+    if (!mounted) return;
+
+    setState(() {
       _clearCaseSelection();
       _creatingNewCase = false;
+      _activeCaseId = null;
+      _activeCaseName = null;
+      _previousArguments.clear();
       _lastFailedInput = null;
       _lastSuccessfulResultMessage = null;
+      _lastMissingFieldsMessage = null;
       _calculationPending = false;
-      _messages.add('$_conciergeName: 計算を終了しました。');
+      _messages.clear();
     });
 
     _controller.clear();
+    await _loadNormalChatMessages();
+
+    if (!mounted) return;
+
     _scrollToBottom();
   }
 
@@ -1125,6 +1218,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (_lastFailedInput == null || _isLoading) return;
     _send();
   }
+  //================================================
 
   Future<bool> _loadCaseCandidates(String userInput) async {
     final candidates = await _caseApi.getCandidates(
@@ -1153,16 +1247,30 @@ class _ChatScreenState extends State<ChatScreen> {
       ..add('')
       ..add('利用する番号を入力してください。');
 
+    final assistantContent = lines.join('\n');
+
+    await _api.saveConversationTurn(
+      userContent: userInput,
+      assistantContent: assistantContent,
+    );
+
+    if (!mounted) return false;
+
     setState(() {
       _caseCandidates = candidates;
       _pendingCaseInput = userInput;
       _selectingCase = true;
-      _messages.add('$_conciergeName: ${lines.join('\n')}');
+      _messages.clear();
     });
+
+    await _loadNormalChatMessages();
+
+    if (!mounted) return false;
 
     _scrollToBottom();
     return true;
   }
+  //================================================
 
   Future<void> _handleCaseSelection(String inputText) async {
     final normalizedInput = inputText.replaceAllMapped(
@@ -1226,17 +1334,23 @@ class _ChatScreenState extends State<ChatScreen> {
         final caseId = strValue(created['case_id']);
         final caseName = strValue(createdCase['case_name'], fallback: 'その他売却');
 
+        final assistantContent = '新しい計算案件「$caseName」を作成しました。';
+
         setState(() {
           _activeCaseId = caseId;
           _activeCaseName = caseName;
           _creatingNewCase = false;
           _calculationPending = true;
           _clearCaseSelection();
-          _messages.add('$_conciergeName: 新しい計算案件「$caseName」を作成しました。');
+          _messages.clear();
         });
 
-        await _executeCalculation(originalInput, addUserMessage: false);
-
+        await _executeCalculation(
+          originalInput,
+          addUserMessage: false,
+          leadingAssistantContent: assistantContent,
+          historyUserContent: inputText,
+        );
         return;
       }
       final selectedCase = _caseCandidates[selectedNumber - 1];
@@ -1262,15 +1376,20 @@ class _ChatScreenState extends State<ChatScreen> {
       _activeCaseName = caseName;
       _creatingNewCase = false;
 
+      final assistantContent = '「$caseName」の条件を読み込みました。';
+
       setState(() {
         _clearCaseSelection();
         _calculationPending = true;
-        _messages.add('$_conciergeName: 「$caseName」の条件を読み込みました。');
+        _messages.clear();
       });
 
-      _scrollToBottom();
-
-      await _executeCalculation(originalInput, addUserMessage: false);
+      await _executeCalculation(
+        originalInput,
+        addUserMessage: false,
+        leadingAssistantContent: assistantContent,
+        historyUserContent: inputText,
+      );
     } catch (error) {
       debugPrint('計算案件選択エラー: $error');
 
@@ -1292,6 +1411,7 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     }
   }
+  //================================================
 
   String? _buildCalculationReply(RealEstateResponse response) {
     final baseMessage = response.resultMessage;
@@ -1342,6 +1462,7 @@ class _ChatScreenState extends State<ChatScreen> {
       ...warningLines,
     ].join('\n');
   }
+  //================================================
 
   String _formatYen(int value) {
     final digits = value.abs().toString();
@@ -1357,6 +1478,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final sign = value < 0 ? '-' : '';
     return '$sign${buffer.toString()}円';
   }
+  //================================================
 
   // 詳細処理種別に対応する必要ポイントを返す
   int _getDetailPointCost(String detailType) {
@@ -1373,6 +1495,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _showDetailConfirmationDialog({
     required String originalMessageId,
     required String detailType,
+    String userMessage = '',
   }) async {
     if (_isDetailLoading) return;
 
@@ -1506,6 +1629,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       _executeDetailRequest(
                         originalMessageId: originalMessageId,
                         detailType: detailType,
+                        userMessage: userMessage,
                       );
                     },
                     child: Text('${_formatPointNumber(pointCost)}ptを使って開始'),
@@ -1527,6 +1651,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _executeDetailRequest({
     required String originalMessageId,
     required String detailType,
+    String userMessage = '',
   }) async {
     if (_isDetailLoading) return;
 
@@ -1538,6 +1663,7 @@ class _ChatScreenState extends State<ChatScreen> {
       final result = await _normalChatApi.getDetail(
         originalMessageId: originalMessageId,
         detailType: detailType,
+        userMessage: userMessage,
       );
       final status = result['status']?.toString() ?? '';
       final pointStatus = result['point_status']?.toString() ?? '';
@@ -1662,12 +1788,18 @@ class _ChatScreenState extends State<ChatScreen> {
     _scrollToBottom();
 
     try {
-      final response = await _normalChatApi.sendMessage(inputText);
+      // 初回送信でUUIDを生成し、再送時は同じIDを使用する
+      _normalChatRequestId ??= const Uuid().v4();
+      final response = await _normalChatApi.sendMessage(
+        inputText,
+        requestId: _normalChatRequestId!,
+      );
       final reply = response['reply']?.toString().trim() ?? '';
 
       if (!mounted) return;
 
       if (reply.isEmpty) {
+        _lastFailedInput = inputText;
         setState(() {
           _messages.add('$_conciergeName: 回答を取得できませんでした。');
         });
@@ -1676,12 +1808,19 @@ class _ChatScreenState extends State<ChatScreen> {
         return;
       }
 
+      // 正常な回答を受け取った場合だけ再試行状態を解除する
+      _normalChatRequestId = null;
+      _lastFailedInput = null;
+
       setState(() {
         final displayedUserMessage = '$_displayUserName: $inputText';
 
-        if (_messages.isNotEmpty && _messages.last == displayedUserMessage) {
-          _messages.removeLast();
-        }
+        // 再試行成功時は一時表示の質問とエラーを削除する
+        _messages.removeWhere(
+          (message) =>
+              message == displayedUserMessage ||
+              message.startsWith('$_conciergeName: 回答を取得できませんでした。'),
+        );
       });
 
       await _loadNormalChatMessages();
@@ -1691,6 +1830,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _scrollToBottom();
     } catch (error) {
       debugPrint('通常会話エラー: $error');
+      _lastFailedInput = inputText;
 
       if (!mounted) return;
 
@@ -1715,6 +1855,8 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _executeCalculation(
     String inputText, {
     bool addUserMessage = true,
+    String? leadingAssistantContent,
+    String? historyUserContent,
   }) async {
     if (addUserMessage) {
       setState(() {
@@ -1729,6 +1871,10 @@ class _ChatScreenState extends State<ChatScreen> {
         userInput: inputText,
         calculationPending: _calculationPending,
         previousArguments: _previousArguments,
+        caseId: _activeCaseId,
+        caseName: _activeCaseName ?? '',
+        historyUserContent: historyUserContent,
+        leadingAssistantContent: leadingAssistantContent,
       );
 
       _previousArguments
@@ -1820,11 +1966,45 @@ class _ChatScreenState extends State<ChatScreen> {
 
       if (!mounted) return;
 
+      if (response.status == 'missing_fields' && reply != null) {
+        await _api.saveConversationTurn(
+          userContent: historyUserContent ?? inputText,
+          assistantContent: reply,
+        );
+
+        if (!mounted) return;
+
+        setState(() {
+          _calculationPending = true;
+          _messages.clear();
+        });
+
+        await _loadNormalChatMessages();
+
+        if (!mounted) return;
+
+        _scrollToBottom();
+        return;
+      }
+
+      if (response.status == 'success') {
+        setState(() {
+          _calculationPending = true;
+          _messages.clear();
+        });
+
+        await _loadNormalChatMessages();
+
+        if (!mounted) return;
+
+        _scrollToBottom();
+        return;
+      }
+
       setState(() {
         _messages.add('$_conciergeName: ${reply ?? '回答を取得できませんでした。'}');
 
         if (response.status == 'missing_fields' ||
-            response.status == 'success' ||
             response.status == 'calculation_error' ||
             response.status == 'extraction_error') {
           _calculationPending = true;
@@ -1858,11 +2038,16 @@ class _ChatScreenState extends State<ChatScreen> {
     final retryText = text.isEmpty ? _lastFailedInput : null;
     final inputText = retryText ?? text;
 
+    // 新しい入力では前回のリクエストIDを引き継がない
+    if (retryText == null && text.isNotEmpty) {
+      _normalChatRequestId = null;
+    }
+
     if (inputText.isEmpty || _isLoading) return;
 
     if ((_selectingCase || _calculationPending) &&
         _isFinishCommand(inputText)) {
-      _finishCalculation(addUserMessage: true);
+      _finishCalculation(userContent: inputText);
       return;
     }
 
@@ -1935,6 +2120,46 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
 
+    // 直前のAI回答に対する詳細依頼を処理する
+    if (retryText == null &&
+        !_isDetailLoading &&
+        _messages.isEmpty &&
+        !_selectingCase &&
+        _isDetailRequestMessage(inputText)) {
+      final turns = _normalChatTurns;
+      if (turns.isNotEmpty) {
+        final lastTurn = turns.last;
+        final messageId = lastTurn['message_id']?.toString() ?? '';
+        final processingType = lastTurn['processing_type']?.toString() ?? '';
+        final parentMessageId = lastTurn['parent_message_id']?.toString() ?? '';
+        final userContent = lastTurn['user_content']?.toString() ?? '';
+        final assistantContent =
+            lastTurn['assistant_content']?.toString() ?? '';
+        final detailType = _getDetailType(processingType);
+        final calculationResult = lastTurn['general_calculation_result'];
+        final isCalculationSuccess =
+            processingType != 'real_estate_calculation' ||
+            (calculationResult is Map &&
+                calculationResult['status'] == 'success' &&
+                calculationResult['calculation_type'] == 'real_estate_sale');
+
+        if (messageId.isNotEmpty &&
+            userContent.isNotEmpty &&
+            assistantContent.isNotEmpty &&
+            parentMessageId.isEmpty &&
+            lastTurn['detail_completed'] != true &&
+            detailType != null &&
+            isCalculationSuccess) {
+          _controller.clear();
+          await _showDetailConfirmationDialog(
+            originalMessageId: messageId,
+            detailType: detailType,
+            userMessage: inputText,
+          );
+          return;
+        }
+      }
+    }
     setState(() {
       _isLoading = true;
 
@@ -2044,6 +2269,7 @@ class _ChatScreenState extends State<ChatScreen> {
             letterSpacing: 2,
           ),
         ),
+
         actions: [
           TextButton(
             onPressed: _showPointDetailDialog,
@@ -2095,7 +2321,12 @@ class _ChatScreenState extends State<ChatScreen> {
                 controller: _scrollController,
                 padding: const EdgeInsets.only(bottom: 16),
                 children: [
-                  ..._normalChatTurns.map(_buildNormalChatTurn),
+                  ..._normalChatTurns.map(
+                    (turn) => RepaintBoundary(
+                      key: ValueKey(turn['message_id']?.toString() ?? ''),
+                      child: _buildNormalChatTurn(turn),
+                    ),
+                  ),
 
                   // 不動産計算中や通信エラーなど、DB履歴へ移行していない一時表示
                   ..._messages.map(

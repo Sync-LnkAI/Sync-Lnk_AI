@@ -5,6 +5,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY_PRO", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 
 def get_chat_ai_config() -> tuple[str, str]:
     if AI_CONFIGURATION == "gemini":

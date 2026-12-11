@@ -250,6 +250,11 @@ class RealEstateCalculateFromTextRequest(BaseModel):
     recent_history: str = ""
     calculation_pending: bool = False
     previous_arguments: dict = {}
+    message_id: str | None = None
+    case_id: str | None = None
+    case_name: str = ""
+    history_user_content: str | None = None
+    leading_assistant_content: str | None = None
 
 class RealEstateCalculateFromTextResponse(BaseModel):
     status: Literal["success", "missing_fields", "not_applicable"]
@@ -263,6 +268,15 @@ class RealEstateCalculateFromTextResponse(BaseModel):
     in_tokens: int
     out_tokens: int
     cost: float
+
+class RealEstateConversationTurnSaveRequest(BaseModel):
+    user_content: str
+    assistant_content: str
+    message_id: str | None = None
+
+class RealEstateConversationTurnSaveResponse(BaseModel):
+    status: Literal["saved"]
+    message_id: str
 
 class CalculationCaseCandidate(BaseModel):
     case_id: str
@@ -322,6 +336,7 @@ class UserSettingsResponse(BaseModel):
 
 class NormalChatRequest(BaseModel):
     user_input: str
+    request_id: str = ""
 
 class NormalChatResponse(BaseModel):
     status: Literal["success"]
@@ -343,6 +358,7 @@ class NormalChatDetailRequest(BaseModel):
         "detailed_analysis",
         "detailed_search_analysis",
     ]
+    user_message: str = ""
 
 class NormalChatDetailResponse(BaseModel):
     status: Literal[
