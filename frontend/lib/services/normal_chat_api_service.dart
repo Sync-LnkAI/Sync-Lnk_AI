@@ -19,14 +19,16 @@ class NormalChatApiService {
       throw Exception('ログイン情報を確認できませんでした');
     }
 
-    final response = await http.post(
-      Uri.parse('$baseUrl/api/v1/normal-chat'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $accessToken',
-      },
-      body: jsonEncode({'user_input': userInput, 'request_id': requestId}),
-    );
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/api/v1/normal-chat'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $accessToken',
+          },
+          body: jsonEncode({'user_input': userInput, 'request_id': requestId}),
+        )
+        .timeout(const Duration(seconds: 120));
 
     final body = jsonDecode(utf8.decode(response.bodyBytes));
 

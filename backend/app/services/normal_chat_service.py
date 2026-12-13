@@ -45,7 +45,7 @@ from backend.app.services.normal_chat_prompts import (
 from backend.app.services.user_settings_service import UserSettingsService
 from backend.app.services.point_service import PointService
 from backend.app.calculations.display import build_detailed_calculation_context
-
+from backend.app.services.auth_service import create_admin_supabase
 
 tokenizer = Tokenizer()
 JST = ZoneInfo("Asia/Tokyo")
@@ -1242,7 +1242,7 @@ class NormalChatService:
         }
     #=====================================
 
-    # 会話メッセージを回答モード・処理種別とともに保存する
+    # 会話メッセージを保存し、実行IDがある場合はDB側で正当性を検証する
     def save_message(
         self,
         *,
@@ -1255,6 +1255,7 @@ class NormalChatService:
         requires_estimation: bool = False,
         general_calculation_result: dict[str, Any] | None = None,
         request_id: str | None = None,
+        attempt_id: str | None = None,
     ) -> None:
         message_data = {
             "user_id": self.user_id,
@@ -1270,6 +1271,25 @@ class NormalChatService:
             "general_calculation_result": general_calculation_result,
         }
 
+        # 通常会話の実行IDがある場合は専用RPCで保存する
+        if request_id and attempt_id:
+            admin_client = create_admin_supabase()
+            result = admin_client.rpc(
+                "save_normal_chat_message",
+                {
+                    "p_user_id": self.user_id,
+                    "p_request_id": request_id,
+                    "p_attempt_id": attempt_id,
+                    "p_message_data": message_data,
+                },
+            ).execute().data
+
+            if not isinstance(result, dict) or not result.get("saved", False):
+                raise RuntimeError("通常会話の保存を確認できませんでした")
+
+            return
+
+        # 既存の保存処理は維持する
         self.supabase.table("messages").insert(message_data).execute()
     #=====================================
 
