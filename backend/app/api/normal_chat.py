@@ -173,6 +173,23 @@ def normal_chat(
 
                     return saved_response
             
+            # 回答未保存のprocessingが期限切れなら、DB側で安全にfailedへ移す
+            if (
+                existing.get("status") == "processing"
+                and existing.get("response_data") is None
+            ):
+                expiration = admin_client.rpc(
+                    "expire_stale_api_request",
+                    {
+                        "p_user_id": user.legacy_user_id,
+                        "p_request_id": request_id,
+                        "p_attempt_id": attempt_id,
+                    },
+                ).execute().data
+
+                if expiration.get("expired", False):
+                    existing["status"] = "failed"
+
             # 失敗したリクエストの保存状態を確認する
             if existing.get("status") == "failed":
                 existing_message_id = str(existing.get("message_id") or "").strip()

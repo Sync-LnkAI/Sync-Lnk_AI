@@ -104,6 +104,8 @@ class _ChatScreenState extends State<ChatScreen> {
 
   final _messages = <String>[];
   final _historyMessages = <Map<String, dynamic>>[];
+  // 通常会話の履歴未反映分をmessage_idごとに管理する
+  final _pendingNormalChatMessages = <String, List<String>>{};
   final _previousArguments = <String, dynamic>{};
   final _api = RealEstateApiService(baseUrl: AppConfig.apiBaseUrl);
   final _caseApi = CalculationCaseApiService(baseUrl: AppConfig.apiBaseUrl);
@@ -247,20 +249,58 @@ class _ChatScreenState extends State<ChatScreen> {
   }
   //================================================
 
-  // 通常会話ルームの履歴を古い順で取得する
-  Future<void> _loadNormalChatMessages() async {
+  // 通常会話ルームの履歴を取得し、一時表示との重複を解消する
+  Future<bool> _loadNormalChatMessages() async {
     try {
       final messages = await _normalChatApi.getMessages();
+      if (!mounted) return false;
 
-      if (!mounted) return;
+      final savedMessageIds = messages
+          .map((message) => message['message_id']?.toString() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toSet();
 
       setState(() {
         _historyMessages
           ..clear()
           ..addAll(messages);
+
+        // DBに質問と回答が揃った会話だけ一時表示を削除する
+        final completedIds = <String>[];
+
+        for (final entry in _pendingNormalChatMessages.entries) {
+          if (!savedMessageIds.contains(entry.key)) continue;
+
+          final matching = messages.where(
+            (message) => message['message_id']?.toString() == entry.key,
+          );
+
+          final hasUser = matching.any(
+            (message) => message['role'] == 'user',
+          );
+
+          final hasAssistant = matching.any(
+            (message) => message['role'] == 'assistant',
+          );
+
+          if (!hasUser || !hasAssistant) continue;
+
+          for (final text in entry.value) {
+            _messages.remove(text);
+          }
+
+          completedIds.add(entry.key);
+        }
+
+        for (final id in completedIds) {
+          _pendingNormalChatMessages.remove(id);
+        }
       });
+
+      return true;
     } catch (error) {
       debugPrint('会話履歴取得エラー: $error');
+      return false;
     }
   }
   //================================================
@@ -1779,6 +1819,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
   //================================================
 
+  // 通常会話を送信し、通信断でも表示中のメッセージを保持する
   Future<void> _sendNormalChat(String inputText) async {
     setState(() {
       _isLoading = true;
@@ -1790,17 +1831,24 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       // 初回送信でUUIDを生成し、再送時は同じIDを使用する
       _normalChatRequestId ??= const Uuid().v4();
+
       final response = await _normalChatApi.sendMessage(
         inputText,
         requestId: _normalChatRequestId!,
       );
+
       final reply = response['reply']?.toString().trim() ?? '';
 
       if (!mounted) return;
 
       if (reply.isEmpty) {
         _lastFailedInput = inputText;
+
         setState(() {
+          _messages.removeWhere(
+            (message) =>
+                message.startsWith('$_conciergeName: 回答を取得できませんでした。'),
+          );
           _messages.add('$_conciergeName: 回答を取得できませんでした。');
         });
 
@@ -1808,33 +1856,99 @@ class _ChatScreenState extends State<ChatScreen> {
         return;
       }
 
-      // 正常な回答を受け取った場合だけ再試行状態を解除する
+      // 回答取得済みなので、AIの再生成を防ぐ
       _normalChatRequestId = null;
       _lastFailedInput = null;
 
-      setState(() {
+      // 今回の回答に対応するmessage_idを取得する
+      final responseMessageId =
+          response['message_id']?.toString().trim() ?? '';
+      
+      // 履歴未反映の通常会話を管理対象に登録する
+      if (responseMessageId.isNotEmpty) {
         final displayedUserMessage = '$_displayUserName: $inputText';
+        final displayedReply = '$_conciergeName: $reply';
 
-        // 再試行成功時は一時表示の質問とエラーを削除する
-        _messages.removeWhere(
-          (message) =>
-              message == displayedUserMessage ||
-              message.startsWith('$_conciergeName: 回答を取得できませんでした。'),
-        );
-      });
+        _pendingNormalChatMessages[responseMessageId] = [
+          displayedUserMessage,
+          displayedReply,
+        ];
+      }
 
-      await _loadNormalChatMessages();
+      // 履歴取得に成功するまで一時表示を削除しない
+      final historyLoaded = await _loadNormalChatMessages();
 
       if (!mounted) return;
+
+      // 今回の質問とAI回答がDB履歴に存在するか確認する
+      final matchingMessages = _historyMessages.where(
+        (message) =>
+            responseMessageId.isNotEmpty &&
+            message['message_id']?.toString() == responseMessageId,
+      );
+
+      final userSaved = matchingMessages.any(
+        (message) =>
+            message['role'] == 'user' &&
+            message['content']?.toString() == inputText,
+      );
+
+      final assistantSaved = matchingMessages.any(
+        (message) =>
+            message['role'] == 'assistant' &&
+            (message['content']?.toString().trim() ?? '').isNotEmpty,
+      );
+
+      final historyConfirmed =
+          historyLoaded && userSaved && assistantSaved;
+
+      setState(() {
+        final displayedUserMessage = '$_displayUserName: $inputText';
+        final displayedReply = '$_conciergeName: $reply';
+
+        // 今回の質問と回答がDB履歴に存在する場合だけ一時表示を削除
+        if (historyConfirmed) {
+          _messages.removeWhere(
+            (message) =>
+                message == displayedUserMessage ||
+                message == displayedReply ||
+                message.startsWith(
+                  '$_conciergeName: 回答を取得できませんでした。',
+                ),
+          );
+        } else {
+          // 履歴が未確認の場合は質問と取得済み回答を保持する
+          _messages.removeWhere(
+            (message) =>
+                message.startsWith(
+                  '$_conciergeName: 回答を取得できませんでした。',
+                ),
+          );
+
+          if (!_messages.contains(displayedUserMessage)) {
+            _messages.add(displayedUserMessage);
+          }
+
+          if (!_messages.contains(displayedReply)) {
+            _messages.add(displayedReply);
+          }
+        }
+      });
 
       _scrollToBottom();
     } catch (error) {
       debugPrint('通常会話エラー: $error');
+
       _lastFailedInput = inputText;
 
       if (!mounted) return;
 
       setState(() {
+        _messages.removeWhere(
+          (message) =>
+              message.startsWith('$_conciergeName: 回答を取得できませんでした。'),
+        );
+
         _messages.add(
           '$_conciergeName: 回答を取得できませんでした。'
           '接続を確認して、もう一度お試しください。',
