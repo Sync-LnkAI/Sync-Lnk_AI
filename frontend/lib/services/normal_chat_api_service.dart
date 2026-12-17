@@ -3,6 +3,19 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+
+// 通常会話APIのHTTPエラー情報を保持する
+class NormalChatApiException implements Exception {
+  NormalChatApiException(this.statusCode, this.message);
+
+  final int statusCode;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+//================================================
+
 class NormalChatApiService {
   NormalChatApiService({required this.baseUrl});
 
@@ -34,7 +47,11 @@ class NormalChatApiService {
 
     if (response.statusCode != 200) {
       final detail = body is Map ? body['detail'] : null;
-      throw Exception(detail ?? '通常会話の回答を取得できませんでした');
+
+      throw NormalChatApiException(
+        response.statusCode,
+        detail?.toString() ?? '通常会話の回答を取得できませんでした',
+      );
     }
 
     final responseData = Map<String, dynamic>.from(body as Map);

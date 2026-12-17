@@ -1939,23 +1939,40 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (error) {
       debugPrint('通常会話エラー: $error');
 
-      _lastFailedInput = inputText;
-
       if (!mounted) return;
 
+      final statusCode =
+          error is NormalChatApiException ? error.statusCode : null;
+
+      final isAuthError = statusCode == 401 || statusCode == 403;
+
       setState(() {
+        // 認証エラーでは再試行を停止する
+        if (isAuthError) {
+          _lastFailedInput = null;
+          _normalChatRequestId = null;
+        } else {
+          // 通信断・タイムアウト・503では再試行情報を保持する
+          _lastFailedInput = inputText;
+        }
+
         _messages.removeWhere(
           (message) =>
               message.startsWith('$_conciergeName: 回答を取得できませんでした。'),
         );
 
-        _messages.add(
-          '$_conciergeName: 回答を取得できませんでした。'
-          '接続を確認して、もう一度お試しください。',
-        );
+        final errorMessage = switch (statusCode) {
+          401 => 'ログイン情報を確認できませんでした。再ログインしてください。',
+          403 => 'アカウント情報を確認できませんでした。管理者にお問い合わせください。',
+          503 => 'サーバーに一時的な問題が発生しています。時間をおいて再試行してください。',
+          _ => '回答を取得できませんでした。接続を確認して、もう一度お試しください。',
+        };
+
+        _messages.add('$_conciergeName: $errorMessage');
       });
 
       _scrollToBottom();
+
     } finally {
       if (mounted) {
         setState(() {

@@ -141,7 +141,7 @@ def get_authenticated_user(
     except Exception as error:
         print(f"認証ユーザー取得エラー: {type(error).__name__}: {error}")
         raise HTTPException(
-            status_code=401,
-            detail="認証情報を確認できませんでした",
+            status_code=503,
+            detail="認証サービスに一時的な問題が発生しています",
         ) from error
 #================================================

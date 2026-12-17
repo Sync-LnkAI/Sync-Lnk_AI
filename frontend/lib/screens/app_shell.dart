@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'chat_screen.dart';
-import 'login_screen.dart';
 import 'memory_screen.dart';
 
 import '../config/app_config.dart';
@@ -82,19 +81,19 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  // ログアウトしてログイン画面へ戻る
+  // ログアウトし、画面切り替えはMyAppの認証監視に任せる
   Future<void> _logout() async {
-    await Supabase.instance.client.auth.signOut();
-
-    if (!mounted) {
-      return;
+    try {
+      await Supabase.instance.client.auth.signOut();
+    } catch (error) {
+      debugPrint('ログアウトエラー: $error');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('ログアウトできませんでした。もう一度お試しください。')),
+      );
     }
-
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute<void>(builder: (_) => const LoginScreen()),
-      (_) => false,
-    );
   }
+  //================================================
 
   // 未移植画面の仮表示を作成する
   Widget _buildPlaceholder({
@@ -244,50 +243,4 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  // @override
-  // Widget build(BuildContext context) {
-  //   return LayoutBuilder(
-  //     builder: (context, constraints) {
-  //       final useNavigationRail = constraints.maxWidth >= 900;
-
-  //       return Scaffold(
-  //         key: _scaffoldKey,
-  //         drawer: useNavigationRail ? null : _buildDrawer(),
-  //         body: useNavigationRail
-  //             ? Row(
-  //                 children: [
-  //                   NavigationRail(
-  //                     selectedIndex: _selectedIndex,
-  //                     onDestinationSelected: _selectScreen,
-  //                     labelType: NavigationRailLabelType.all,
-  //                     leading: const Padding(
-  //                       padding: EdgeInsets.symmetric(vertical: 16),
-  //                       child: Icon(Icons.auto_awesome),
-  //                     ),
-  //                     trailing: Expanded(
-  //                       child: Align(
-  //                         alignment: Alignment.bottomCenter,
-  //                         child: Padding(
-  //                           padding: const EdgeInsets.only(bottom: 16),
-  //                           child: IconButton(
-  //                             onPressed: _logout,
-  //                             icon: const Icon(Icons.logout),
-  //                             tooltip: 'ログアウト',
-  //                           ),
-  //                         ),
-  //                       ),
-  //                     ),
-  //                     destinations: _destinations,
-  //                   ),
-  //                   const VerticalDivider(width: 1),
-  //                   Expanded(
-  //                     child: _buildSelectedScreen(showMenuButton: false),
-  //                   ),
-  //                 ],
-  //               )
-  //             : _buildSelectedScreen(showMenuButton: true),
-  //       );
-  //     },
-  //   );
-  // }
 }
